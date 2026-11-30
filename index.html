@@ -1,0 +1,1616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lite MD — Markdown Notes</title>
+<style>
+:root{
+  --bg:#ffffff; --bg-alt:#f4f5f7; --panel:#ffffff; --border:#e1e4e8;
+  --text:#1f2328; --text-dim:#6b7280; --accent:#2563eb; --accent-text:#ffffff;
+  --code-bg:#f0f1f3; --link:#2563eb; --danger:#dc2626; --warn:#b45309;
+  --node:#2563eb; --edge:#9aa5b1; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 1px 1px rgba(0,0,0,.04);
+}
+body.theme-dark{
+  --bg:#1a1b1e; --bg-alt:#141517; --panel:#1f2023; --border:#303136;
+  --text:#e6e6e6; --text-dim:#9a9ba0; --accent:#5b9dff; --accent-text:#0c0d0f;
+  --code-bg:#2a2b2f; --link:#7db1ff; --danger:#ff6b6b; --warn:#f0b05a;
+  --node:#5b9dff; --edge:#4a4c52; --shadow:0 1px 3px rgba(0,0,0,.5);
+}
+body.theme-sepia{
+  --bg:#f4ecd8; --bg-alt:#ece1c8; --panel:#f8f1de; --border:#ddcda2;
+  --text:#4b3a26; --text-dim:#8a765a; --accent:#a0652d; --accent-text:#fff8ec;
+  --code-bg:#ead9b5; --link:#8a4b1f; --danger:#b3361c; --warn:#946b1a;
+  --node:#a0652d; --edge:#c9b588; --shadow:0 1px 2px rgba(75,58,38,.15);
+}
+body.theme-nord{
+  --bg:#2e3440; --bg-alt:#272c36; --panel:#333a48; --border:#434c5e;
+  --text:#e5e9f0; --text-dim:#9aa5b4; --accent:#88c0d0; --accent-text:#1b1f27;
+  --code-bg:#3b4252; --link:#88c0d0; --danger:#bf616a; --warn:#d08770;
+  --node:#88c0d0; --edge:#4c566a; --shadow:0 1px 3px rgba(0,0,0,.4);
+}
+body.theme-solarized{
+  --bg:#fdf6e3; --bg-alt:#f5edcc; --panel:#fffaf0; --border:#e4dcb5;
+  --text:#073642; --text-dim:#657b83; --accent:#268bd2; --accent-text:#fdf6e3;
+  --code-bg:#eee8d5; --link:#268bd2; --danger:#dc322f; --warn:#b58900;
+  --node:#268bd2; --edge:#cbbf8f; --shadow:0 1px 2px rgba(0,0,0,.08);
+}
+body.theme-dracula{
+  --bg:#282a36; --bg-alt:#21222c; --panel:#2f3240; --border:#44475a;
+  --text:#f8f8f2; --text-dim:#b0b2c3; --accent:#bd93f9; --accent-text:#1a1b22;
+  --code-bg:#3a3d4d; --link:#8be9fd; --danger:#ff5555; --warn:#ffb86c;
+  --node:#bd93f9; --edge:#54576b; --shadow:0 1px 3px rgba(0,0,0,.5);
+}
+body.theme-forest{
+  --bg:#f1f6f0; --bg-alt:#e6efe3; --panel:#f8fbf7; --border:#cfe0c9;
+  --text:#223422; --text-dim:#5e7a58; --accent:#2f7d4f; --accent-text:#f1f6f0;
+  --code-bg:#e1ecdd; --link:#2f7d4f; --danger:#b3361c; --warn:#946b1a;
+  --node:#2f7d4f; --edge:#b7cdae; --shadow:0 1px 2px rgba(34,52,34,.12);
+}
+
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  display:flex; flex-direction:column; overflow:hidden;
+}
+button{
+  font:inherit; background:var(--panel); color:var(--text); border:1px solid var(--border);
+  border-radius:6px; padding:6px 10px; cursor:pointer;
+}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent); color:var(--accent-text); border-color:var(--accent)}
+button.icon{padding:6px 8px}
+input,select,textarea{
+  font:inherit; background:var(--bg); color:var(--text); border:1px solid var(--border);
+  border-radius:6px; padding:6px 8px;
+}
+a{color:var(--link)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:6px}
+
+/* Top bar */
+#topbar{
+  display:flex; align-items:center; gap:8px; padding:8px 12px;
+  background:var(--bg-alt); border-bottom:1px solid var(--border); flex-shrink:0;
+}
+#topbar .brand{font-weight:700; margin-right:8px; white-space:nowrap}
+#topbar .spacer{flex:1}
+#searchBox{width:180px}
+
+/* Layout */
+#main{flex:1; display:flex; min-height:0}
+#sidebar{
+  width:260px; flex-shrink:0; background:var(--bg-alt); border-right:1px solid var(--border);
+  display:flex; flex-direction:column; min-height:0;
+}
+#sidebar.collapsed{display:none}
+#noteList{flex:1; overflow-y:auto}
+.note-item{
+  padding:8px 12px; cursor:pointer; border-bottom:1px solid var(--border);
+}
+.note-item:hover{background:var(--panel)}
+.note-item.active{background:var(--panel); border-left:3px solid var(--accent); padding-left:9px}
+.note-item .t{font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.note-item .s{color:var(--text-dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#sidebarFoot{padding:8px; border-top:1px solid var(--border); display:flex; gap:6px}
+
+#tagBar{display:none; flex-wrap:wrap; gap:5px; padding:8px; border-bottom:1px solid var(--border)}
+.tag-chip{
+  font-size:11px; padding:2px 8px; border-radius:10px; border:1px solid var(--border);
+  background:var(--panel); color:var(--text-dim); cursor:pointer;
+}
+.tag-chip:hover{border-color:var(--accent); color:var(--text)}
+.tag-chip.active{background:var(--accent); color:var(--accent-text); border-color:var(--accent)}
+
+#content{flex:1; display:flex; flex-direction:column; min-width:0}
+#editWrap{flex:1; display:flex; min-height:0}
+#editWrap.preview-only #editorPane{display:none}
+#editWrap.edit-only #previewPane{display:none}
+#editorPane, #previewPane{flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden}
+#editorPane{border-right:1px solid var(--border)}
+#titleInput{
+  border:none; border-bottom:1px solid var(--border); border-radius:0; font-size:18px; font-weight:700;
+  padding:10px 14px; background:transparent;
+}
+#titleInput:focus{outline:none; border-bottom-color:var(--accent)}
+#editor{
+  flex:1; border:none; border-radius:0; resize:none; padding:14px; background:transparent;
+  font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",Menlo,monospace;
+}
+#editor:focus{outline:none}
+#preview{flex:1; overflow-y:auto; padding:16px 20px}
+#preview h1,#preview h2,#preview h3{border-bottom:1px solid var(--border); padding-bottom:4px}
+#preview code{background:var(--code-bg); padding:1px 5px; border-radius:4px; font-family:ui-monospace,Consolas,monospace}
+#preview pre{background:var(--code-bg); padding:10px 12px; border-radius:6px; overflow-x:auto}
+#preview pre code{padding:0; background:none}
+#preview blockquote{margin:0; padding:2px 12px; border-left:3px solid var(--border); color:var(--text-dim)}
+#preview table{border-collapse:collapse}
+#preview th,#preview td{border:1px solid var(--border); padding:4px 8px}
+#preview a.wikilink{text-decoration:none; border-bottom:1px dashed var(--link)}
+#preview a.wikilink.broken{color:var(--text-dim); border-bottom:1px dashed var(--text-dim)}
+#preview img{max-width:100%}
+#preview .tag{
+  background:color-mix(in srgb, var(--accent) 16%, transparent); color:var(--accent);
+  padding:0 7px; border-radius:10px; font-size:.85em; cursor:pointer; white-space:nowrap;
+}
+#preview .tag:hover{ text-decoration:underline }
+.backlinks{margin-top:24px; padding-top:12px; border-top:1px dashed var(--border); color:var(--text-dim); font-size:12px}
+.backlinks b{color:var(--text)}
+
+/* autocomplete */
+#linkAuto{
+  position:absolute; background:var(--panel); border:1px solid var(--border); border-radius:6px;
+  box-shadow:var(--shadow); max-height:160px; overflow-y:auto; z-index:50; display:none;
+}
+#linkAuto div{padding:5px 10px; cursor:pointer}
+#linkAuto div:hover, #linkAuto div.sel{background:var(--accent); color:var(--accent-text)}
+
+/* Modal */
+.overlay{
+  position:fixed; inset:0; background:rgba(0,0,0,.4); display:none;
+  align-items:center; justify-content:center; z-index:100;
+}
+.overlay.show{display:flex}
+.modal{
+  background:var(--panel); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow);
+  width:440px; max-width:92vw; max-height:86vh; overflow-y:auto; padding:18px 20px;
+}
+.modal h2{margin-top:0; font-size:16px}
+.modal label{display:block; font-size:12px; color:var(--text-dim); margin:10px 0 4px}
+.modal input,.modal select{width:100%}
+.modal .row{display:flex; gap:8px; margin-top:16px; justify-content:flex-end}
+.hint{font-size:12px; color:var(--text-dim); margin-top:4px}
+.statusmsg{font-size:12px; margin-top:10px; padding:8px; border-radius:6px; display:none}
+.statusmsg.ok{display:block; background:color-mix(in srgb, var(--accent) 15%, transparent); color:var(--text)}
+.statusmsg.err{display:block; background:color-mix(in srgb, var(--danger) 15%, transparent); color:var(--danger)}
+
+/* Graph */
+#graphOverlay{position:fixed; inset:0; background:var(--bg); z-index:90; display:none; flex-direction:column}
+#graphOverlay.show{display:flex}
+#graphBar{padding:8px 12px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--border); background:var(--bg-alt)}
+#graphCanvasWrap{flex:1; position:relative}
+canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
+#graphTip{position:absolute; pointer-events:none; background:var(--panel); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; display:none; box-shadow:var(--shadow)}
+
+.small{font-size:12px; color:var(--text-dim)}
+.pulse{color:var(--text-dim)}
+
+#buildDate{
+  position:fixed; right:8px; bottom:4px; font-size:10px; color:var(--text-dim);
+  opacity:.55; pointer-events:none; z-index:40; user-select:none; letter-spacing:.2px;
+}
+</style>
+</head>
+<body class="theme-light">
+
+<div id="topbar">
+  <button id="toggleSidebar" class="icon" title="Toggle sidebar">☰</button>
+  <div class="brand">📝 Lite MD</div>
+  <button id="btnNew" class="primary">+ New</button>
+  <button id="btnViewSplit" title="Split view">⬌</button>
+  <button id="btnViewEdit" title="Editor only">✎</button>
+  <button id="btnViewPreview" title="Preview only">👁</button>
+  <button id="btnGraph">🕸 Graph</button>
+  <div class="spacer"></div>
+  <input id="searchBox" placeholder="Search notes…">
+  <label class="small" style="display:flex;align-items:center;gap:4px" title="Spaces inserted per Tab press">
+    Tab size
+    <input id="tabSizeInput" type="number" min="1" max="8" style="width:46px" value="2">
+  </label>
+  <select id="themeSelect" title="Theme">
+    <option value="theme-light">Light</option>
+    <option value="theme-sepia">Sepia</option>
+    <option value="theme-solarized">Solarized</option>
+    <option value="theme-forest">Forest</option>
+    <option value="theme-nord">Nord</option>
+    <option value="theme-dracula">Dracula</option>
+    <option value="theme-dark">Dark</option>
+  </select>
+  <button id="btnGitHub">🐙 GitHub</button>
+  <button id="btnQuickSync" title="Quick sync: pull then push everything">🔄 Sync</button>
+  <button id="btnBackup" title="Export / Import JSON backup">💾</button>
+</div>
+
+<div id="main">
+  <div id="sidebar">
+    <div id="tagBar"></div>
+    <div id="noteList"></div>
+    <div id="sidebarFoot">
+      <span class="small" id="noteCount"></span>
+      <div class="spacer"></div>
+      <button id="btnDelete" class="icon" title="Delete current note">🗑</button>
+    </div>
+  </div>
+  <div id="content">
+    <div style="position:relative">
+      <input id="titleInput" placeholder="Untitled note">
+    </div>
+    <div id="editWrap">
+      <div id="editorPane">
+        <textarea id="editor" placeholder="Start writing in Markdown…  Use [[Note Title]] to link other notes."></textarea>
+      </div>
+      <div id="previewPane">
+        <div id="preview"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="linkAuto"></div>
+
+<!-- GitHub modal -->
+<div class="overlay" id="ghOverlay">
+  <div class="modal">
+    <h2>🐙 GitHub Sync</h2>
+    <p class="small">Notes are stored in this browser. Connect a repo to back them up as Markdown files and sync across devices.</p>
+    <label>Personal Access Token</label>
+    <input id="ghToken" type="password" placeholder="github_pat_xxxxxxxxxxxx">
+    <div class="hint"><a href="https://github.com/settings/personal-access-tokens/new?name=Lite%20MD%20Notes" target="_blank" rel="noopener">Generate a fine-grained token on GitHub →</a> Under "Repository access", pick this repo, then under "Permissions" grant <b>Contents: Read and write</b>. Stored only in your browser's local storage.</div>
+    <label>Owner / Org</label>
+    <input id="ghOwner" placeholder="e.g. octocat">
+    <label>Repository</label>
+    <input id="ghRepo" placeholder="e.g. my-notes">
+    <label>Branch</label>
+    <input id="ghBranch" placeholder="main" value="main">
+    <label>Folder path (optional)</label>
+    <input id="ghPath" placeholder="notes">
+    <div class="row" style="justify-content:space-between">
+      <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="ghRemember" style="width:auto"> Remember token</label>
+      <span class="small" id="ghConnStatus"></span>
+    </div>
+    <div class="statusmsg" id="ghStatus"></div>
+    <div class="row">
+      <button id="ghTest">Test Connection</button>
+      <button id="ghPull">⬇ Pull All</button>
+      <button id="ghPushOne">⬆ Push Current</button>
+      <button id="ghPushAll" class="primary">⬆ Push All</button>
+    </div>
+    <div class="row">
+      <button id="ghClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Backup modal -->
+<div class="overlay" id="backupOverlay">
+  <div class="modal">
+    <h2>💾 Backup</h2>
+    <p class="small">Export all notes as a single JSON file, or import one to restore / merge.</p>
+    <div class="row" style="justify-content:flex-start">
+      <button id="exportJson" class="primary">Export JSON</button>
+      <button id="importJsonBtn">Import JSON</button>
+      <input type="file" id="importJsonFile" accept=".json" style="display:none">
+    </div>
+    <div class="statusmsg" id="backupStatus"></div>
+    <div class="row"><button id="backupClose">Close</button></div>
+  </div>
+</div>
+
+<!-- Graph overlay -->
+<div id="graphOverlay">
+  <div id="graphBar">
+    <button id="graphClose">✕ Close</button>
+    <span class="small">Drag nodes · Click to open a note · Scroll to zoom</span>
+    <div class="spacer"></div>
+    <button id="graphReset">Reset layout</button>
+  </div>
+  <div id="graphCanvasWrap">
+    <canvas id="graphCanvas"></canvas>
+    <div id="graphTip"></div>
+  </div>
+</div>
+
+<div id="buildDate"></div>
+
+<script>
+(function(){
+"use strict";
+
+/* ---------------------------------------------------------------
+   Storage
+--------------------------------------------------------------- */
+const STORE_KEY = "litemd.notes.v1";
+const SETTINGS_KEY = "litemd.settings.v1";
+
+function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,8); }
+function nowIso(){ return new Date().toISOString(); }
+
+function loadState(){
+  try{
+    const raw = localStorage.getItem(STORE_KEY);
+    if(raw) return JSON.parse(raw);
+  }catch(e){ console.warn("storage read failed", e); }
+  return { notes: [] };
+}
+let storageWarningShown = false;
+function saveState(){
+  try{
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    return true;
+  }catch(e){
+    console.warn("storage write failed", e);
+    if(!storageWarningShown){
+      storageWarningShown = true;
+      alert("Local storage is full, so this change may not be saved. Large pasted images are the usual cause — try resizing/removing some images, or use Export JSON (💾) to back up before continuing.");
+    }
+    return false;
+  }
+}
+function loadSettings(){
+  const defaults = { theme:"theme-light", tabSize:2, github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false } };
+  try{
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if(raw){
+      const parsed = JSON.parse(raw);
+      return Object.assign({}, defaults, parsed, { github: Object.assign({}, defaults.github, parsed.github) });
+    }
+  }catch(e){}
+  return defaults;
+}
+function saveSettings(){
+  try{ localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }
+  catch(e){}
+}
+
+let state = loadState();
+let settings = loadSettings();
+let currentId = null;
+let saveTimer = null;
+
+if(state.notes.length === 0){
+  const id = uid();
+  state.notes.push({
+    id, title:"Welcome", content:
+`# Welcome to Lite MD 👋
+
+A lightweight, no-dependency Markdown notebook that runs entirely in your browser.
+
+## Features
+- **Markdown editing** with live preview
+- **Linked notes** — type [[Second Note]] to link to (or create) another note
+- A **graph view** of how your notes connect (click the 🕸 Graph button)
+- **Themes** — light, dark, sepia, solarized, nord, dracula, forest
+- **GitHub sync** — back up your notes as .md files in a repo of your choice
+
+Try creating a new note and linking back here with [[Welcome]].
+`,
+    updated: nowIso()
+  });
+  saveState();
+  currentId = id;
+} else {
+  currentId = state.notes[0].id;
+}
+
+/* ---------------------------------------------------------------
+   Minimal Markdown parser (no external deps, kept intentionally small)
+--------------------------------------------------------------- */
+function escapeHtml(s){
+  return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function inlineMd(text){
+  // code spans first (protect content)
+  const codes = [];
+  text = text.replace(/`([^`]+)`/g, (m,c)=>{
+    codes.push(escapeHtml(c));
+    return "\u0000CODE"+(codes.length-1)+"\u0000";
+  });
+  // escape remaining
+  text = escapeHtml(text);
+  // images ![alt](src)
+  text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (m,alt,src,title)=>{
+    return `<img alt="${alt}" src="${src}" title="${title||alt}">`;
+  });
+  // links [text](url)
+  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (m,t,url,title)=>{
+    return `<a href="${url}" title="${title||""}" target="_blank" rel="noopener">${t}</a>`;
+  });
+  // wiki links [[Title]] or [[Title|Label]]
+  text = text.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m,t,label)=>{
+    const title = t.trim();
+    const exists = noteByTitle(title) != null;
+    const lbl = (label||title);
+    return `<a class="wikilink${exists?'':' broken'}" href="#" data-wikilink="${escapeHtml(title)}">${escapeHtml(lbl)}</a>`;
+  });
+  // tags #TAG_NAME (not a heading marker, which needs a space after the #)
+  text = text.replace(/(^|[\s([])#([A-Za-z][\w-]{0,40})/g, (m,pre,tag)=>{
+    return pre + `<span class="tag" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</span>`;
+  });
+  // bold / italic / strike
+  text = text.replace(/\*\*\*([^*]+)\*\*\*/g, "<b><i>$1</i></b>");
+  text = text.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+  text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  // restore code
+  text = text.replace(/\u0000CODE(\d+)\u0000/g, (m,i)=>`<code>${codes[i]}</code>`);
+  return text;
+}
+
+function indentWidth(ws){
+  // Tabs count as 4 columns; this only measures leading whitespace, so the
+  // choice is a reasonable approximation regardless of the editor's own tab size.
+  let w = 0;
+  for(const ch of ws) w += (ch === "\t") ? 4 : 1;
+  return w;
+}
+
+function renderMarkdown(src){
+  const lines = src.replace(/\r\n/g,"\n").split("\n");
+  let html = "";
+  let i = 0;
+  let inCode = false, codeLang="", codeBuf=[];
+  let listStack = []; // {type:'ul'|'ol', indent:Number, liOpen:Boolean}
+  let paraBuf = [];
+  let indentCodeBuf = null; // lines of an in-progress indented (non-fenced) code block
+
+  function flushPara(){
+    if(paraBuf.length){
+      html += "<p>"+inlineMd(paraBuf.join(" "))+"</p>";
+      paraBuf = [];
+    }
+  }
+  function flushIndentCode(){
+    if(indentCodeBuf && indentCodeBuf.length){
+      // trim a single trailing blank line that may have been captured before the block ended
+      while(indentCodeBuf.length && indentCodeBuf[indentCodeBuf.length-1]==="") indentCodeBuf.pop();
+      if(indentCodeBuf.length) html += `<pre><code>${escapeHtml(indentCodeBuf.join("\n"))}</code></pre>`;
+    }
+    indentCodeBuf = null;
+  }
+  function openList(type, indent){
+    html += type==="ol" ? "<ol>" : "<ul>";
+    listStack.push({type, indent, liOpen:false});
+  }
+  function closeTopList(){
+    const l = listStack.pop();
+    if(l.liOpen) html += "</li>";
+    html += l.type==="ol" ? "</ol>" : "</ul>";
+  }
+  function closeLists(){ while(listStack.length) closeTopList(); }
+  function top(){ return listStack[listStack.length-1]; }
+  function placeListItem(type, indent, innerHtml){
+    while(listStack.length && indent < top().indent) closeTopList();
+    if(listStack.length && indent === top().indent){
+      if(top().type !== type){ closeTopList(); openList(type, indent); }
+      else if(top().liOpen){ html += "</li>"; top().liOpen = false; }
+    } else {
+      openList(type, indent);
+    }
+    html += "<li>"+innerHtml;
+    top().liOpen = true;
+  }
+
+  while(i < lines.length){
+    let line = lines[i];
+
+    if(/^\s*```/.test(line)){
+      flushIndentCode();
+      if(!inCode){
+        flushPara(); closeLists();
+        inCode = true; codeLang = line.trim().slice(3).trim(); codeBuf = [];
+      } else {
+        inCode = false;
+        html += `<pre><code class="lang-${escapeHtml(codeLang)}">${escapeHtml(codeBuf.join("\n"))}</code></pre>`;
+      }
+      i++; continue;
+    }
+    if(inCode){ codeBuf.push(line); i++; continue; }
+
+    if(/^\s*$/.test(line)){
+      flushPara();
+      // A blank line doesn't necessarily end a list: keep it open if the next
+      // line is another list item, or an indented continuation of this item.
+      const next = i+1 < lines.length ? lines[i+1] : null;
+      let keepListOpen = false;
+      if(listStack.length && next != null && !/^\s*$/.test(next)){
+        const nextIndent = indentWidth((next.match(/^(\s*)/)||["",""])[1]);
+        const isNextListItem = /^\s*([-*+]|\d+\.)\s+/.test(next);
+        if(isNextListItem || nextIndent > top().indent) keepListOpen = true;
+      }
+      if(!keepListOpen) closeLists();
+      flushIndentCode();
+      i++; continue;
+    }
+
+    const leadWs = (line.match(/^(\s*)/)||["",""])[1];
+    const indent = indentWidth(leadWs);
+    let m;
+
+    if((m = line.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/))){
+      flushIndentCode();
+      const checked = m[2].toLowerCase()==="x";
+      placeListItem("ul", indent, `<input type="checkbox" disabled ${checked?"checked":""}> ${inlineMd(m[3])}`);
+      i++; continue;
+    }
+    if((m = line.match(/^(\s*)[-*+]\s+(.*)$/))){
+      flushIndentCode();
+      placeListItem("ul", indent, inlineMd(m[2]));
+      i++; continue;
+    }
+    if((m = line.match(/^(\s*)\d+\.\s+(.*)$/))){
+      flushIndentCode();
+      placeListItem("ol", indent, inlineMd(m[2]));
+      i++; continue;
+    }
+
+    // Block-level constructs (headings, hr, blockquote, table) only apply when
+    // we're not looking at an indented continuation of the current list item.
+    const inListContinuation = listStack.length && indent > top().indent;
+    if(!inListContinuation){
+      if((m = line.match(/^(#{1,6})\s+(.*)$/)) && indent < 4){
+        flushIndentCode(); flushPara(); closeLists();
+        const lvl = m[1].length;
+        html += `<h${lvl}>${inlineMd(m[2])}</h${lvl}>`;
+        i++; continue;
+      }
+      if(/^\s*(---|\*\*\*|___)\s*$/.test(line) && indent < 4){
+        flushIndentCode(); flushPara(); closeLists();
+        html += "<hr>"; i++; continue;
+      }
+      if((m = line.match(/^\s*>\s?(.*)$/))){
+        flushIndentCode(); flushPara(); closeLists();
+        let q=[];
+        while(i<lines.length && (m=lines[i].match(/^\s*>\s?(.*)$/))){ q.push(m[1]); i++; }
+        html += `<blockquote>${renderMarkdown(q.join("\n"))}</blockquote>`;
+        continue;
+      }
+      if(indent < 4 && /^\s*\|.*\|\s*$/.test(line) && lines[i+1] && /^\s*\|?[\s:|-]+\|\s*$/.test(lines[i+1])){
+        flushIndentCode(); flushPara(); closeLists();
+        const header = line.trim().replace(/^\||\|$/g,"").split("|").map(s=>s.trim());
+        i+=2;
+        const rows = [];
+        while(i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])){
+          rows.push(lines[i].trim().replace(/^\||\|$/g,"").split("|").map(s=>s.trim()));
+          i++;
+        }
+        html += "<table><thead><tr>"+header.map(h=>`<th>${inlineMd(h)}</th>`).join("")+"</tr></thead><tbody>";
+        rows.forEach(r=>{ html += "<tr>"+r.map(c=>`<td>${inlineMd(c)}</td>`).join("")+"</tr>"; });
+        html += "</tbody></table>";
+        continue;
+      }
+
+      // An indented block (4+ columns), outside of any list, is a classic indented code block.
+      if(indent >= 4 && !listStack.length){
+        flushPara();
+        if(!indentCodeBuf) indentCodeBuf = [];
+        indentCodeBuf.push(line.replace(/^(?:\t| {4})/, ""));
+        i++; continue;
+      }
+    } else {
+      // Indented continuation line inside the currently open list item: fold it
+      // into that <li> rather than dropping it or breaking out into a new paragraph.
+      flushIndentCode();
+      if(top().liOpen) html += " " + inlineMd(line.trim());
+      i++; continue;
+    }
+
+    flushIndentCode();
+    closeLists();
+    paraBuf.push(line.trim());
+    i++;
+  }
+  flushPara(); flushIndentCode(); closeLists();
+  if(inCode){ html += `<pre><code>${escapeHtml(codeBuf.join("\n"))}</code></pre>`; }
+  return html;
+}
+
+/* ---------------------------------------------------------------
+   Note / link helpers
+--------------------------------------------------------------- */
+function noteByTitle(title){
+  const t = title.trim().toLowerCase();
+  return state.notes.find(n => n.title.trim().toLowerCase() === t);
+}
+function extractLinks(content){
+  const out = [];
+  const re = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
+  let m;
+  while((m = re.exec(content))) out.push(m[1].trim());
+  return [...new Set(out)];
+}
+function getNote(id){ return state.notes.find(n=>n.id===id); }
+
+/* Tags are #TAG_NAME tokens: '#' immediately followed by a letter (no space),
+   distinct from a heading's '# Title' marker (which requires a space after the #). */
+const TAG_TOKEN_RE = /(^|[\s([])#([A-Za-z][\w-]{0,40})/g;
+function extractTags(content){
+  // Strip fenced + inline code so a stray '#' in a code sample is never treated as a tag.
+  let text = content.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
+  const seen = new Map(); // lowercase -> original-case display form
+  text.split("\n").forEach(line=>{
+    // Drop a leading heading marker ('#', '##', ... followed by whitespace) so it
+    // isn't mistaken for a tag; any tag later in the same line still counts.
+    const stripped = line.replace(/^\s{0,3}#{1,6}(?=\s|$)/, "");
+    let m;
+    TAG_TOKEN_RE.lastIndex = 0;
+    while((m = TAG_TOKEN_RE.exec(stripped))){
+      const key = m[2].toLowerCase();
+      if(!seen.has(key)) seen.set(key, m[2]);
+    }
+  });
+  return [...seen.values()];
+}
+function allTagsAggregated(){
+  const map = new Map(); // lowercase -> {display, count}
+  state.notes.forEach(n=>{
+    extractTags(n.content).forEach(tag=>{
+      const key = tag.toLowerCase();
+      if(!map.has(key)) map.set(key, { display: tag, count: 0 });
+      map.get(key).count++;
+    });
+  });
+  return [...map.values()].sort((a,b)=> b.count - a.count || a.display.localeCompare(b.display));
+}
+
+/* ---------------------------------------------------------------
+   DOM refs
+--------------------------------------------------------------- */
+const $ = sel => document.querySelector(sel);
+const noteListEl = $("#noteList");
+const tagBarEl = $("#tagBar");
+const titleInput = $("#titleInput");
+const editor = $("#editor");
+const preview = $("#preview");
+const searchBox = $("#searchBox");
+const noteCount = $("#noteCount");
+const editWrap = $("#editWrap");
+
+/* ---------------------------------------------------------------
+   Rendering sidebar + preview
+--------------------------------------------------------------- */
+function renderSidebar(filter){
+  const raw = (filter||"").trim();
+  const isTagQuery = raw.startsWith("#");
+  const tagQuery = isTagQuery ? raw.slice(1).trim().toLowerCase() : null;
+  const q = raw.toLowerCase();
+  const sorted = [...state.notes].sort((a,b)=> (b.updated||"").localeCompare(a.updated||""));
+  noteListEl.innerHTML = "";
+  let shown = 0;
+  sorted.forEach(n=>{
+    if(isTagQuery){
+      const tags = extractTags(n.content).map(t=>t.toLowerCase());
+      const matches = tagQuery==="" ? tags.length>0 : tags.some(t=>t.startsWith(tagQuery));
+      if(!matches) return;
+    } else if(q && !(n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q))){
+      return;
+    }
+    shown++;
+    const div = document.createElement("div");
+    div.className = "note-item"+(n.id===currentId?" active":"");
+    const snippet = n.content.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
+    div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div><div class="s">${escapeHtml(snippet)}</div>`;
+    div.addEventListener("click", ()=> openNote(n.id));
+    noteListEl.appendChild(div);
+  });
+  noteCount.textContent = shown + " note" + (shown===1?"":"s");
+  renderTagBar();
+}
+
+function renderTagBar(){
+  const tags = allTagsAggregated();
+  tagBarEl.innerHTML = "";
+  if(!tags.length){ tagBarEl.style.display = "none"; return; }
+  tagBarEl.style.display = "flex";
+  const raw = searchBox.value.trim();
+  const activeTag = raw.startsWith("#") ? raw.slice(1).trim().toLowerCase() : null;
+  tags.forEach(t=>{
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "tag-chip" + (activeTag===t.display.toLowerCase() ? " active" : "");
+    chip.textContent = "#"+t.display+" · "+t.count;
+    chip.title = "Show notes tagged #"+t.display;
+    chip.addEventListener("click", ()=>{
+      const alreadyActive = activeTag===t.display.toLowerCase();
+      searchBox.value = alreadyActive ? "" : "#"+t.display;
+      renderSidebar(searchBox.value);
+    });
+    tagBarEl.appendChild(chip);
+  });
+}
+
+function renderPreview(){
+  const n = getNote(currentId);
+  if(!n){ preview.innerHTML = ""; return; }
+  // Render from the live editor/title fields rather than the (debounced) saved
+  // note, so the preview never lags behind what's on screen.
+  const liveContent = editor.value;
+  const liveTitle = titleInput.value || n.title || "Untitled";
+  let html = renderMarkdown(liveContent);
+
+  const backlinks = state.notes.filter(o => o.id!==n.id && extractLinks(o.content).some(l=>l.toLowerCase()===liveTitle.toLowerCase()));
+  if(backlinks.length){
+    html += `<div class="backlinks"><b>Linked from:</b> ` +
+      backlinks.map(b=>`<a class="wikilink" href="#" data-wikilink="${escapeHtml(b.title)}">${escapeHtml(b.title)}</a>`).join(", ") +
+      `</div>`;
+  }
+  preview.innerHTML = html;
+}
+
+preview.addEventListener("click", (e)=>{
+  const tagEl = e.target.closest("span[data-tag]");
+  if(tagEl){
+    searchBox.value = "#"+tagEl.getAttribute("data-tag");
+    renderSidebar(searchBox.value);
+    return;
+  }
+  const a = e.target.closest("a[data-wikilink]");
+  if(!a) return;
+  e.preventDefault();
+  const title = a.getAttribute("data-wikilink");
+  let n = noteByTitle(title);
+  if(!n){
+    n = { id:uid(), title, content:"", updated: nowIso() };
+    state.notes.push(n);
+    saveState(); renderSidebar(searchBox.value);
+  }
+  openNote(n.id);
+});
+
+/* ---------------------------------------------------------------
+   Editing
+--------------------------------------------------------------- */
+function openNote(id){
+  currentId = id;
+  const n = getNote(id);
+  if(!n) return;
+  titleInput.value = n.title;
+  editor.value = n.content;
+  renderSidebar(searchBox.value);
+  renderPreview();
+}
+
+function debounceSave(){
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(()=>{
+    const n = getNote(currentId);
+    if(!n) return;
+    n.title = titleInput.value || "Untitled";
+    n.content = editor.value;
+    n.updated = nowIso();
+    saveState();
+    renderSidebar(searchBox.value);
+  }, 300);
+}
+
+titleInput.addEventListener("input", ()=>{ renderPreview(); debounceSave(); });
+editor.addEventListener("input", ()=>{
+  renderPreview();
+  debounceSave();
+  handleAutocomplete();
+});
+
+/* ---------------------------------------------------------------
+   Pasting images
+   Pasted images are embedded as data: URIs directly in the Markdown
+   (![alt](data:...)), so they need no separate asset store and travel
+   with the note as-is through GitHub sync/export. Large images are
+   downscaled first to keep notes (and localStorage) lightweight.
+--------------------------------------------------------------- */
+const MAX_IMAGE_DIMENSION = 1600; // px, longest side
+const JPEG_QUALITY = 0.85;
+
+function fileToDataUrl(file){
+  return new Promise((resolve, reject)=>{
+    const reader = new FileReader();
+    reader.onload = ()=> resolve(reader.result);
+    reader.onerror = ()=> reject(new Error("Could not read the pasted image"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function downscaleDataUrl(dataUrl, mime){
+  return new Promise((resolve)=>{
+    const img = new Image();
+    img.onload = ()=>{
+      const longest = Math.max(img.width, img.height);
+      if(longest <= MAX_IMAGE_DIMENSION){ resolve(dataUrl); return; }
+      const scale = MAX_IMAGE_DIMENSION / longest;
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      try{
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        // Keep PNG for images that may need transparency; re-encode everything
+        // else (typically screenshots/photos) as JPEG, which is far lighter.
+        const outMime = mime === "image/png" ? "image/png" : "image/jpeg";
+        resolve(canvas.toDataURL(outMime, outMime==="image/jpeg" ? JPEG_QUALITY : undefined));
+      }catch(err){
+        resolve(dataUrl); // canvas unavailable/failed: fall back to the original
+      }
+    };
+    img.onerror = ()=> resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+editor.addEventListener("paste", (e)=>{
+  const items = e.clipboardData && e.clipboardData.items;
+  if(!items) return;
+  let imageFile = null;
+  for(const item of items){
+    if(item.kind === "file" && item.type && item.type.startsWith("image/")){
+      imageFile = item.getAsFile();
+      break;
+    }
+  }
+  if(!imageFile) return; // not an image paste: let normal text paste happen
+
+  e.preventDefault();
+  const start = editor.selectionStart, end = editor.selectionEnd;
+  const placeholder = "![pasting image…]()";
+  const before = editor.value.slice(0, start);
+  const after = editor.value.slice(end);
+  editor.value = before + placeholder + after;
+  renderPreview();
+
+  (async ()=>{
+    try{
+      const rawDataUrl = await fileToDataUrl(imageFile);
+      const finalDataUrl = await downscaleDataUrl(rawDataUrl, imageFile.type);
+      const markdown = `![pasted image](${finalDataUrl})`;
+      const idx = editor.value.indexOf(placeholder);
+      if(idx !== -1){
+        editor.value = editor.value.slice(0, idx) + markdown + editor.value.slice(idx + placeholder.length);
+        const newPos = idx + markdown.length;
+        editor.setSelectionRange(newPos, newPos);
+      } else {
+        // Placeholder text was edited away in the meantime; append at the end instead of losing the image.
+        editor.value += markdown;
+      }
+    }catch(err){
+      const idx = editor.value.indexOf(placeholder);
+      if(idx !== -1) editor.value = editor.value.slice(0, idx) + editor.value.slice(idx + placeholder.length);
+      alert("Couldn't paste that image: " + err.message);
+    }
+    renderPreview();
+    debounceSave();
+  })();
+});
+
+searchBox.addEventListener("input", ()=> renderSidebar(searchBox.value));
+
+$("#btnNew").addEventListener("click", ()=>{
+  const n = { id:uid(), title:"Untitled", content:"", updated: nowIso() };
+  state.notes.push(n);
+  saveState();
+  openNote(n.id);
+  titleInput.focus(); titleInput.select();
+});
+
+$("#btnDelete").addEventListener("click", ()=>{
+  if(state.notes.length<=1){ alert("Can't delete the last note."); return; }
+  if(!confirm("Delete this note? This can't be undone locally.")) return;
+  state.notes = state.notes.filter(n=>n.id!==currentId);
+  saveState();
+  currentId = state.notes[0].id;
+  openNote(currentId);
+});
+
+$("#toggleSidebar").addEventListener("click", ()=> $("#sidebar").classList.toggle("collapsed"));
+$("#btnViewSplit").addEventListener("click", ()=> editWrap.className = "");
+$("#btnViewEdit").addEventListener("click", ()=> editWrap.className = "edit-only");
+$("#btnViewPreview").addEventListener("click", ()=> editWrap.className = "preview-only");
+
+/* ---------------------------------------------------------------
+   [[ autocomplete
+--------------------------------------------------------------- */
+const linkAuto = $("#linkAuto");
+let autoMatches = [], autoSel = -1, autoStart = -1;
+
+function handleAutocomplete(){
+  const pos = editor.selectionStart;
+  const text = editor.value.slice(0, pos);
+  const m = text.match(/\[\[([^\]\n]*)$/);
+  if(!m){ linkAuto.style.display="none"; return; }
+  const q = m[1].toLowerCase();
+  autoStart = pos - m[1].length;
+  autoMatches = state.notes.filter(n=> n.title.toLowerCase().includes(q)).slice(0,8);
+  if(!autoMatches.length){ linkAuto.style.display="none"; return; }
+  linkAuto.innerHTML = autoMatches.map((n,idx)=>`<div data-idx="${idx}">${escapeHtml(n.title)}</div>`).join("");
+  autoSel = 0;
+  [...linkAuto.children].forEach((el,idx)=> el.classList.toggle("sel", idx===autoSel));
+  positionAutocomplete();
+  linkAuto.style.display="block";
+}
+function positionAutocomplete(){
+  // place under caret roughly: under editor top-left plus offset (cheap approximation)
+  const rect = editor.getBoundingClientRect();
+  linkAuto.style.left = (rect.left + 20) + "px";
+  linkAuto.style.top = (rect.top + 40) + "px";
+}
+function commitAutocomplete(idx){
+  if(idx<0 || idx>=autoMatches.length) return;
+  const title = autoMatches[idx].title;
+  const pos = editor.selectionStart;
+  const before = editor.value.slice(0, autoStart);
+  const after = editor.value.slice(pos);
+  const closing = after.startsWith("]]") ? "" : "]]";
+  editor.value = before + title + closing + after;
+  const newPos = (before+title+closing).length;
+  editor.setSelectionRange(newPos,newPos);
+  linkAuto.style.display="none";
+  renderPreview(); debounceSave();
+}
+function tabStr(){
+  const parsed = parseInt(settings.tabSize,10);
+  const n = Math.min(8, Math.max(1, isNaN(parsed) ? 2 : parsed));
+  return " ".repeat(n);
+}
+
+function indentSelection(outdent){
+  const val = editor.value;
+  const TAB_STR = tabStr();
+  let start = editor.selectionStart, end = editor.selectionEnd;
+  // Expand to cover full lines touched by the selection
+  const lineStart = val.lastIndexOf("\n", start-1) + 1;
+  let lineEnd = val.indexOf("\n", end);
+  if(lineEnd === -1) lineEnd = val.length;
+
+  const block = val.slice(lineStart, lineEnd);
+  const lines = block.split("\n");
+
+  if(start === end){
+    // No real selection: plain Tab just inserts at the caret, Shift+Tab outdents current line
+    if(!outdent){
+      editor.value = val.slice(0,start) + TAB_STR + val.slice(end);
+      const pos = start + TAB_STR.length;
+      editor.setSelectionRange(pos, pos);
+      return;
+    }
+  }
+
+  let delta0 = 0; // chars removed/added on the first line, to keep selection anchored sensibly
+  const outdentRe = new RegExp("^(?:\\t| {1,"+TAB_STR.length+"})");
+  const newLines = lines.map((line, idx) => {
+    if(outdent){
+      let removed = 0;
+      let l = line;
+      const m = l.match(outdentRe);
+      if(m){ l = l.slice(m[0].length); removed = m[0].length; }
+      if(idx===0) delta0 = -removed;
+      return l;
+    } else {
+      if(idx===0) delta0 = TAB_STR.length;
+      return TAB_STR + line;
+    }
+  });
+  const newBlock = newLines.join("\n");
+  editor.value = val.slice(0,lineStart) + newBlock + val.slice(lineEnd);
+  const newStart = Math.max(lineStart, start + delta0);
+  const newEnd = end + (newBlock.length - block.length);
+  editor.setSelectionRange(newStart, Math.max(newStart, newEnd));
+}
+
+editor.addEventListener("keydown", (e)=>{
+  if(linkAuto.style.display==="block"){
+    if(e.key==="ArrowDown"){ e.preventDefault(); autoSel=(autoSel+1)%autoMatches.length; updateAutoSel(); return; }
+    if(e.key==="ArrowUp"){ e.preventDefault(); autoSel=(autoSel-1+autoMatches.length)%autoMatches.length; updateAutoSel(); return; }
+    if(e.key==="Enter" || e.key==="Tab"){ e.preventDefault(); commitAutocomplete(autoSel); return; }
+    if(e.key==="Escape"){ linkAuto.style.display="none"; return; }
+  }
+  if(e.key==="Tab"){
+    e.preventDefault();
+    indentSelection(e.shiftKey);
+    renderPreview();
+    debounceSave();
+  }
+});
+function updateAutoSel(){ [...linkAuto.children].forEach((el,idx)=> el.classList.toggle("sel", idx===autoSel)); }
+linkAuto.addEventListener("mousedown", (e)=>{
+  const d = e.target.closest("div[data-idx]");
+  if(d) commitAutocomplete(parseInt(d.getAttribute("data-idx"),10));
+});
+document.addEventListener("click", (e)=>{ if(e.target!==editor) linkAuto.style.display="none"; });
+
+/* ---------------------------------------------------------------
+   Themes
+--------------------------------------------------------------- */
+const themeSelect = $("#themeSelect");
+function applyTheme(t){
+  document.body.className = t;
+  settings.theme = t;
+  saveSettings();
+}
+themeSelect.addEventListener("change", ()=> applyTheme(themeSelect.value));
+themeSelect.value = settings.theme || "theme-light";
+applyTheme(themeSelect.value);
+
+/* ---------------------------------------------------------------
+   Tab size
+--------------------------------------------------------------- */
+const tabSizeInput = $("#tabSizeInput");
+tabSizeInput.value = settings.tabSize || 2;
+tabSizeInput.addEventListener("change", ()=>{
+  const parsed = parseInt(tabSizeInput.value,10);
+  const n = Math.min(8, Math.max(1, isNaN(parsed) ? 2 : parsed));
+  tabSizeInput.value = n;
+  settings.tabSize = n;
+  saveSettings();
+});
+
+/* ---------------------------------------------------------------
+   Backup / export / import
+--------------------------------------------------------------- */
+const backupOverlay = $("#backupOverlay");
+$("#btnBackup").addEventListener("click", ()=>{ backupOverlay.classList.add("show"); $("#backupStatus").className="statusmsg"; });
+$("#backupClose").addEventListener("click", ()=> backupOverlay.classList.remove("show"));
+$("#exportJson").addEventListener("click", ()=>{
+  const blob = new Blob([JSON.stringify(state,null,2)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = "litemd-backup-"+new Date().toISOString().slice(0,10)+".json";
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+});
+$("#importJsonBtn").addEventListener("click", ()=> $("#importJsonFile").click());
+$("#importJsonFile").addEventListener("change", (e)=>{
+  const f = e.target.files[0]; if(!f) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    try{
+      const data = JSON.parse(reader.result);
+      if(!data.notes || !Array.isArray(data.notes)) throw new Error("Invalid file: no notes array");
+      let added=0, merged=0;
+      data.notes.forEach(n=>{
+        if(!n.id) n.id = uid();
+        const existing = state.notes.find(x=>x.id===n.id);
+        if(existing){ Object.assign(existing, n); merged++; }
+        else { state.notes.push(n); added++; }
+      });
+      saveState(); renderSidebar(); renderPreview();
+      const s = $("#backupStatus"); s.className="statusmsg ok";
+      s.textContent = `Imported: ${added} added, ${merged} updated.`;
+    }catch(err){
+      const s = $("#backupStatus"); s.className="statusmsg err";
+      s.textContent = "Import failed: "+err.message;
+    }
+  };
+  reader.readAsText(f);
+  e.target.value = "";
+});
+
+/* ---------------------------------------------------------------
+   GitHub sync
+--------------------------------------------------------------- */
+const ghOverlay = $("#ghOverlay");
+const ghStatus = $("#ghStatus");
+
+function openGhModal(){
+  $("#ghOwner").value = settings.github.owner||"";
+  $("#ghRepo").value = settings.github.repo||"";
+  $("#ghBranch").value = settings.github.branch||"main";
+  $("#ghPath").value = settings.github.path||"notes";
+  $("#ghToken").value = settings.github.remember ? (settings.github.token||"") : "";
+  $("#ghRemember").checked = !!settings.github.remember;
+  $("#ghConnStatus").textContent = settings.github.owner && settings.github.repo ? `${settings.github.owner}/${settings.github.repo}@${settings.github.branch}` : "Not configured";
+  ghStatus.className = "statusmsg";
+  ghOverlay.classList.add("show");
+}
+$("#btnGitHub").addEventListener("click", openGhModal);
+$("#ghClose").addEventListener("click", ()=> ghOverlay.classList.remove("show"));
+
+function ghConf(){
+  const owner = $("#ghOwner").value.trim();
+  const repo = $("#ghRepo").value.trim();
+  const branch = $("#ghBranch").value.trim() || "main";
+  const path = $("#ghPath").value.trim().replace(/^\/|\/$/g,"");
+  const token = $("#ghToken").value.trim();
+  const remember = $("#ghRemember").checked;
+  settings.github = { owner, repo, branch, path, token: remember?token:"", remember };
+  saveSettings();
+  return { owner, repo, branch, path, token };
+}
+function slugify(title){
+  return title.trim().toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"") || "untitled";
+}
+function b64EncodeUtf8(str){
+  return btoa(unescape(encodeURIComponent(str)));
+}
+function b64DecodeUtf8(str){
+  return decodeURIComponent(escape(atob(str.replace(/\n/g,""))));
+}
+function ghHeaders(token){
+  return {
+    "Authorization": "Bearer "+token,
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+}
+function setGhStatus(msg, isErr){
+  ghStatus.className = "statusmsg " + (isErr?"err":"ok");
+  ghStatus.textContent = msg;
+}
+async function ghRequest(url, opts){
+  try{
+    const res = await fetch(url, opts);
+    return res;
+  }catch(networkErr){
+    throw new Error(
+      "Network request was blocked. If you're viewing this inside a Claude.ai artifact preview, outbound "+
+      "requests are sandboxed and GitHub sync can't run there — download this page as an .html file and open "+
+      "it directly in your browser (or host it yourself) to use GitHub sync."
+    );
+  }
+}
+
+$("#ghTest").addEventListener("click", async ()=>{
+  const c = ghConf();
+  if(!c.owner || !c.repo || !c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
+  setGhStatus("Testing…", false);
+  try{
+    const res = await ghRequest(`https://api.github.com/repos/${c.owner}/${c.repo}`, { headers: ghHeaders(c.token) });
+    if(res.status===200){
+      setGhStatus("✓ Connected to "+c.owner+"/"+c.repo, false);
+      $("#ghConnStatus").textContent = `${c.owner}/${c.repo}@${c.branch}`;
+    } else if(res.status===404){
+      setGhStatus("Repo not found, or token lacks access.", true);
+    } else if(res.status===401){
+      setGhStatus("Bad credentials — check your token.", true);
+    } else {
+      setGhStatus("Error: HTTP "+res.status, true);
+    }
+  }catch(e){ setGhStatus(e.message, true); }
+});
+
+async function ghGetFile(c, filePath){
+  const url = `https://api.github.com/repos/${c.owner}/${c.repo}/contents/${encodeURIComponent(filePath).replace(/%2F/g,"/")}?ref=${encodeURIComponent(c.branch)}`;
+  const res = await ghRequest(url, { headers: ghHeaders(c.token) });
+  if(res.status===200) return res.json();
+  if(res.status===404) return null;
+  throw new Error("GitHub error "+res.status+" fetching "+filePath);
+}
+async function ghPutFile(c, filePath, content, sha, message){
+  const url = `https://api.github.com/repos/${c.owner}/${c.repo}/contents/${encodeURIComponent(filePath).replace(/%2F/g,"/")}`;
+  const body = {
+    message: message || ("Update "+filePath+" via Lite MD"),
+    content: b64EncodeUtf8(content),
+    branch: c.branch
+  };
+  if(sha) body.sha = sha;
+  const res = await ghRequest(url, { method:"PUT", headers: Object.assign({"Content-Type":"application/json"}, ghHeaders(c.token)), body: JSON.stringify(body) });
+  if(res.status!==200 && res.status!==201){
+    const t = await res.text();
+    throw new Error("GitHub error "+res.status+": "+t.slice(0,200));
+  }
+  return res.json();
+}
+async function ghDeleteFile(c, filePath, sha, message){
+  const url = `https://api.github.com/repos/${c.owner}/${c.repo}/contents/${encodeURIComponent(filePath).replace(/%2F/g,"/")}`;
+  const body = { message: message || ("Remove "+filePath+" via Lite MD"), sha, branch: c.branch };
+  const res = await ghRequest(url, { method:"DELETE", headers: Object.assign({"Content-Type":"application/json"}, ghHeaders(c.token)), body: JSON.stringify(body) });
+  if(res.status!==200){
+    const t = await res.text();
+    throw new Error("GitHub error "+res.status+" deleting "+filePath+": "+t.slice(0,200));
+  }
+  return res.json();
+}
+async function ghListDir(c){
+  const url = `https://api.github.com/repos/${c.owner}/${c.repo}/contents/${encodeURIComponent(c.path)}?ref=${encodeURIComponent(c.branch)}`;
+  const res = await ghRequest(url, { headers: ghHeaders(c.token) });
+  if(res.status===404) return [];
+  if(res.status!==200) throw new Error("GitHub error "+res.status+" listing "+c.path);
+  return res.json();
+}
+
+function extractH1(content){
+  // Main title = the first top-level heading ('# Title'); code blocks are
+  // excluded so a stray '#' in a code sample is never mistaken for it.
+  const stripped = content.replace(/```[\s\S]*?```/g, " ");
+  const m = stripped.match(/^[ \t]{0,3}#[ \t]+(.+?)[ \t]*$/m);
+  return m ? m[1].trim() : null;
+}
+function noteBaseName(n){
+  return extractH1(n.content) || n.title || "Untitled";
+}
+function noteFilePath(c, n){
+  // The filename IS the note's main title (its '# Heading', falling back to
+  // the title field when there isn't one) — no random id suffix. If the
+  // title changes, this naturally computes a different path; the push logic
+  // below detects that and treats it as a rename rather than an orphan file.
+  return (c.path? c.path+"/" : "") + slugify(noteBaseName(n)) + ".md";
+}
+
+/* ---------------------------------------------------------------
+   Sync safety
+   Every note that's been pushed to or pulled from GitHub carries:
+     ghPath       - the file path it maps to
+     ghSha        - the blob sha as of the last successful sync
+     ghSyncedHash - a cheap hash of the note's content as of that sync
+     ghRepoKey    - which repo/branch/path it was last synced against
+   These let us tell, before overwriting anything, whether the local
+   copy or the remote copy has moved on since the two were last in
+   sync — so Push/Pull never silently clobber un-synced changes.
+--------------------------------------------------------------- */
+function repoKey(c){ return c.owner+"/"+c.repo+"@"+c.branch+"/"+c.path; }
+function contentHash(str){
+  let h = 0;
+  for(let i=0;i<str.length;i++) h = (Math.imul(31,h) + str.charCodeAt(i)) | 0;
+  return h.toString(36) + ":" + str.length;
+}
+function markSynced(n, path, sha, content, key){
+  n.ghPath = path; n.ghSha = sha; n.ghSyncedHash = contentHash(content); n.ghRepoKey = key;
+}
+
+// A note whose main title changed since its last sync computes a different
+// GitHub path. Treat that as a rename: push the new file, then remove the
+// old one — but only after the user confirms, since removing a file is
+// exactly the kind of action this app is careful never to do silently.
+async function handleRenameIfNeeded(c, n, newPath, key, confirmEach){
+  const oldPath = (n.ghRepoKey===key && n.ghPath && n.ghPath!==newPath) ? n.ghPath : null;
+  if(!oldPath) return true;
+  if(confirmEach){
+    const proceed = confirm(
+      `"${n.title}"'s main title changed, so its filename changes too:\n\n${oldPath}\n→ ${newPath}\n\n`+
+      `This renames the file on GitHub (removes the old one, adds the new one). Continue?`
+    );
+    if(!proceed) return false;
+  }
+  try{
+    const oldFile = await ghGetFile(c, oldPath);
+    if(oldFile) await ghDeleteFile(c, oldPath, oldFile.sha, `Rename ${oldPath} -> ${newPath} via Lite MD`);
+  }catch(err){
+    // Non-fatal: the new file can still be written; just surface the cleanup failure.
+    console.warn("Could not remove old file during rename:", err);
+    setGhStatus(`Note: couldn't remove the old file at ${oldPath} (${err.message}).`, true);
+  }
+  return true;
+}
+
+async function runPushOne(){
+  const c = ghConf();
+  if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
+  const n = getNote(currentId);
+  n.title = titleInput.value || "Untitled"; n.content = editor.value;
+  const key = repoKey(c);
+  setGhStatus("Checking…", false);
+  try{
+    const path = noteFilePath(c, n);
+    const existing = await ghGetFile(c, path);
+    if(existing){
+      if(n.ghSha && n.ghSha !== existing.sha){
+        if(!confirm(`"${n.title}" changed on GitHub since your last sync (maybe edited elsewhere).\n\nPushing now will overwrite that remote version with your local copy. Continue?`)){
+          setGhStatus("Push cancelled.", false); return;
+        }
+      } else if(!n.ghSha){
+        if(!confirm(`A file already exists at "${path}" on GitHub.\n\nPushing will overwrite its content with this note. Continue?`)){
+          setGhStatus("Push cancelled.", false); return;
+        }
+      }
+    }
+    if(!(await handleRenameIfNeeded(c, n, path, key, true))){
+      setGhStatus("Push cancelled.", false); return;
+    }
+    setGhStatus("Pushing…", false);
+    const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
+    markSynced(n, path, res.content.sha, n.content, key);
+    n.updated = nowIso();
+    saveState();
+    setGhStatus("✓ Pushed \""+n.title+"\" to "+path, false);
+  }catch(e){ setGhStatus(e.message, true); }
+}
+
+async function runPushAll(){
+  const c = ghConf();
+  if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
+  const key = repoKey(c);
+  setGhStatus("Checking…", false);
+  try{
+    // First-connection guard: this browser has never synced with this exact
+    // repo/branch/path before, and the repo already has files there. Pushing
+    // is still non-destructive (it only ever writes the paths below, and
+    // never deletes anything unrelated), but if the user actually meant to
+    // bring those existing notes INTO this browser, they want Pull, not Push.
+    const neverSyncedHere = !state.notes.some(n=>n.ghRepoKey===key);
+    if(neverSyncedHere){
+      const remoteItems = await ghListDir(c);
+      const remoteFiles = remoteItems.filter(f=>f.type==="file" && f.name.endsWith(".md"));
+      if(remoteFiles.length){
+        const proceed = confirm(
+          `This browser hasn't synced with ${c.owner}/${c.repo} (${c.branch}) before, and that repo already `+
+          `has ${remoteFiles.length} note file(s) there that aren't linked to any note here yet.\n\n`+
+          `Pushing will add your ${state.notes.length} local note(s) as new files — it will NOT delete or `+
+          `overwrite the existing ones (unless a filename happens to collide).\n\n`+
+          `If you meant to bring those existing notes into this browser first, click Cancel and use "Pull All" instead.\n\n`+
+          `Push anyway?`
+        );
+        if(!proceed){ setGhStatus("Push cancelled — try Pull All first.", false); return; }
+      }
+    }
+
+    setGhStatus("Pushing all notes…", false);
+    let count=0, skipped=0;
+    for(const n of state.notes){
+      const path = noteFilePath(c, n);
+      const existing = await ghGetFile(c, path);
+      if(existing && n.ghSha && n.ghSha !== existing.sha){
+        const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
+        if(!proceed){ skipped++; continue; }
+      }
+      if(!(await handleRenameIfNeeded(c, n, path, key, true))){ skipped++; continue; }
+      const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
+      markSynced(n, path, res.content.sha, n.content, key);
+      count++;
+      setGhStatus(`Pushing… ${count+skipped}/${state.notes.length}`, false);
+    }
+    saveState();
+    setGhStatus("✓ Pushed "+count+" note(s)."+(skipped? " ("+skipped+" skipped.)" : ""), false);
+  }catch(e){ setGhStatus(e.message, true); }
+}
+
+async function runPull(){
+  const c = ghConf();
+  if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
+  const key = repoKey(c);
+  setGhStatus("Checking…", false);
+  try{
+    const items = await ghListDir(c);
+    const files = items.filter(f=> f.type==="file" && f.name.endsWith(".md"));
+    if(!files.length){ setGhStatus("Nothing to pull — no .md files found at that path.", false); return; }
+
+    // Guard local edits that haven't been pushed yet: if a note's content has
+    // moved on since its last recorded sync, pulling would silently replace
+    // those changes. List them up front and let the user decide.
+    const conflicts = state.notes.filter(n =>
+      n.ghPath && n.ghRepoKey===key && n.ghSyncedHash &&
+      contentHash(n.content) !== n.ghSyncedHash &&
+      files.some(f=>f.path===n.ghPath)
+    );
+    if(conflicts.length){
+      const proceed = confirm(
+        `These notes were edited locally since their last sync:\n- `+conflicts.map(n=>n.title).join("\n- ")+
+        `\n\nPulling will overwrite your local changes with the GitHub version for these notes. Continue?`
+      );
+      if(!proceed){ setGhStatus("Pull cancelled — push your local changes first if you want to keep them.", false); return; }
+    }
+
+    setGhStatus("Pulling…", false);
+    let added=0, updated=0;
+    for(const f of files){
+      const data = await ghGetFile(c, f.path);
+      if(!data) continue;
+      const content = b64DecodeUtf8(data.content);
+      // The file's own main title ('# Heading') is the source of truth; fall
+      // back to a prettified filename only when the file has no heading.
+      const title = extractH1(content) || f.name.replace(/\.md$/,"").replace(/-/g," ");
+      let existing = state.notes.find(n=> n.ghPath===f.path);
+      if(existing){
+        existing.content = content; existing.title = title; existing.updated = nowIso();
+        markSynced(existing, f.path, data.sha, content, key);
+        updated++;
+      } else {
+        const fresh = { id:uid(), title: title||f.name, content, updated: nowIso() };
+        markSynced(fresh, f.path, data.sha, content, key);
+        state.notes.push(fresh);
+        added++;
+      }
+    }
+    saveState(); renderSidebar(); renderPreview();
+    setGhStatus(`✓ Pulled: ${added} added, ${updated} updated.`, false);
+  }catch(e){ setGhStatus(e.message, true); }
+}
+
+$("#ghPushOne").addEventListener("click", runPushOne);
+$("#ghPushAll").addEventListener("click", runPushAll);
+$("#ghPull").addEventListener("click", runPull);
+
+$("#btnQuickSync").addEventListener("click", async ()=>{
+  openGhModal();
+  setGhStatus("Syncing…", false);
+  await runPull();
+  await runPushAll();
+});
+
+/* ---------------------------------------------------------------
+   Graph view (lightweight force-directed layout, canvas)
+--------------------------------------------------------------- */
+const graphOverlay = $("#graphOverlay");
+const canvas = $("#graphCanvas");
+const ctx = canvas.getContext("2d");
+const graphTip = $("#graphTip");
+let graphNodes = [], graphEdges = [];
+let graphRunning = false, graphAnimId = null;
+let camScale = 1, camX=0, camY=0;
+let dragNode = null, dragOffset=null;
+let panning=false, panStart=null;
+
+function buildGraph(){
+  graphNodes = state.notes.map(n=>({
+    id:n.id, title:n.title, x: (Math.random()-0.5)*400, y:(Math.random()-0.5)*400, vx:0, vy:0
+  }));
+  graphEdges = [];
+  state.notes.forEach(n=>{
+    extractLinks(n.content).forEach(t=>{
+      const target = noteByTitle(t);
+      if(target && target.id!==n.id) graphEdges.push({ a:n.id, b:target.id });
+    });
+  });
+}
+function resizeCanvas(){
+  const wrap = $("#graphCanvasWrap");
+  canvas.width = wrap.clientWidth * devicePixelRatio;
+  canvas.height = wrap.clientHeight * devicePixelRatio;
+}
+function degree(id){ return graphEdges.filter(e=>e.a===id||e.b===id).length; }
+
+function stepPhysics(){
+  const REPULSE = 2600, SPRING=0.02, SPRINGLEN=140, CENTER=0.002, DAMP=0.86;
+  for(let i=0;i<graphNodes.length;i++){
+    const n = graphNodes[i];
+    let fx=0, fy=0;
+    for(let j=0;j<graphNodes.length;j++){
+      if(i===j) continue;
+      const o = graphNodes[j];
+      let dx = n.x-o.x, dy = n.y-o.y;
+      let d2 = dx*dx+dy*dy; if(d2<1) d2=1;
+      const f = REPULSE/d2;
+      const d = Math.sqrt(d2);
+      fx += f*dx/d; fy += f*dy/d;
+    }
+    fx += -n.x*CENTER; fy += -n.y*CENTER;
+    n._fx=fx; n._fy=fy;
+  }
+  graphEdges.forEach(e=>{
+    const a = graphNodes.find(n=>n.id===e.a), b = graphNodes.find(n=>n.id===e.b);
+    if(!a||!b) return;
+    let dx=b.x-a.x, dy=b.y-a.y;
+    const d = Math.max(Math.sqrt(dx*dx+dy*dy),1);
+    const f = SPRING*(d-SPRINGLEN);
+    const fx=f*dx/d, fy=f*dy/d;
+    a._fx+=fx; a._fy+=fy; b._fx-=fx; b._fy-=fy;
+  });
+  graphNodes.forEach(n=>{
+    if(n===dragNode) return;
+    n.vx = (n.vx + n._fx) * DAMP;
+    n.vy = (n.vy + n._fy) * DAMP;
+    n.x += n.vx; n.y += n.vy;
+  });
+}
+
+function drawGraph(){
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0,0,w,h);
+  const styles = getComputedStyle(document.body);
+  const edgeColor = styles.getPropertyValue("--edge").trim();
+  const nodeColor = styles.getPropertyValue("--node").trim();
+  const textColor = styles.getPropertyValue("--text").trim();
+
+  ctx.save();
+  ctx.translate(w/2 + camX*devicePixelRatio, h/2 + camY*devicePixelRatio);
+  ctx.scale(camScale*devicePixelRatio, camScale*devicePixelRatio);
+
+  ctx.strokeStyle = edgeColor; ctx.lineWidth = 1/camScale;
+  graphEdges.forEach(e=>{
+    const a = graphNodes.find(n=>n.id===e.a), b = graphNodes.find(n=>n.id===e.b);
+    if(!a||!b) return;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
+  });
+  graphNodes.forEach(n=>{
+    const r = 6 + Math.min(degree(n.id)*1.8, 14);
+    ctx.beginPath(); ctx.arc(n.x,n.y,r,0,Math.PI*2);
+    ctx.fillStyle = (n===dragNode) ? "#ffb703" : nodeColor;
+    ctx.fill();
+    ctx.fillStyle = textColor;
+    ctx.font = (12/camScale)+"px sans-serif";
+    ctx.fillText(n.title, n.x + r + 4, n.y + 4);
+  });
+  ctx.restore();
+}
+
+function graphLoop(){
+  if(!graphRunning) return;
+  stepPhysics();
+  drawGraph();
+  graphAnimId = requestAnimationFrame(graphLoop);
+}
+
+function canvasToWorld(px,py){
+  const rect = canvas.getBoundingClientRect();
+  const cx = (px-rect.left)*devicePixelRatio, cy=(py-rect.top)*devicePixelRatio;
+  const w = canvas.width, h = canvas.height;
+  return {
+    x: (cx - w/2 - camX*devicePixelRatio)/(camScale*devicePixelRatio),
+    y: (cy - h/2 - camY*devicePixelRatio)/(camScale*devicePixelRatio)
+  };
+}
+function nodeAt(px,py){
+  const p = canvasToWorld(px,py);
+  return graphNodes.find(n=>{
+    const r = 6 + Math.min(degree(n.id)*1.8, 14) + 4;
+    return (n.x-p.x)**2 + (n.y-p.y)**2 < r*r;
+  });
+}
+
+canvas.addEventListener("mousedown", (e)=>{
+  const n = nodeAt(e.clientX, e.clientY);
+  if(n){ dragNode = n; }
+  else { panning = true; panStart = {x:e.clientX-camX, y:e.clientY-camY}; }
+});
+window.addEventListener("mousemove", (e)=>{
+  if(dragNode){
+    const p = canvasToWorld(e.clientX, e.clientY);
+    dragNode.x = p.x; dragNode.y = p.y; dragNode.vx=0; dragNode.vy=0;
+  } else if(panning){
+    camX = e.clientX - panStart.x; camY = e.clientY - panStart.y;
+  } else {
+    const n = nodeAt(e.clientX, e.clientY);
+    if(n){
+      graphTip.style.display="block";
+      graphTip.style.left = (e.clientX+12)+"px";
+      graphTip.style.top = (e.clientY+12)+"px";
+      graphTip.textContent = n.title + " · "+degree(n.id)+" link"+(degree(n.id)===1?"":"s");
+    } else graphTip.style.display="none";
+  }
+});
+window.addEventListener("mouseup", (e)=>{
+  if(dragNode){
+    const n = dragNode; dragNode=null;
+    const moved = Math.abs(e.clientX - (e._downX||e.clientX));
+  }
+  panning=false;
+});
+canvas.addEventListener("click", (e)=>{
+  if(panning) return;
+  const n = nodeAt(e.clientX, e.clientY);
+  if(n){ closeGraph(); openNote(n.id); }
+});
+canvas.addEventListener("wheel", (e)=>{
+  e.preventDefault();
+  const delta = -e.deltaY*0.001;
+  camScale = Math.min(3, Math.max(0.2, camScale*(1+delta)));
+}, {passive:false});
+
+function openGraph(){
+  buildGraph();
+  camScale=1; camX=0; camY=0;
+  graphOverlay.classList.add("show");
+  resizeCanvas();
+  graphRunning = true;
+  graphLoop();
+}
+function closeGraph(){
+  graphRunning = false;
+  if(graphAnimId) cancelAnimationFrame(graphAnimId);
+  graphOverlay.classList.remove("show");
+}
+document.addEventListener("visibilitychange", ()=>{
+  // Save resources: stop the physics loop while the tab isn't visible
+  if(document.hidden){ graphRunning = false; if(graphAnimId) cancelAnimationFrame(graphAnimId); }
+  else if(graphOverlay.classList.contains("show")){ graphRunning = true; graphLoop(); }
+});
+$("#btnGraph").addEventListener("click", openGraph);
+$("#graphClose").addEventListener("click", closeGraph);
+$("#graphReset").addEventListener("click", buildGraph);
+window.addEventListener("resize", ()=>{ if(graphOverlay.classList.contains("show")) resizeCanvas(); });
+
+/* auto-stop graph physics once it settles, to stay low-resource */
+let settleCounter = 0;
+const origStep = stepPhysics;
+
+/* ---------------------------------------------------------------
+   Keyboard shortcuts
+--------------------------------------------------------------- */
+document.addEventListener("keydown", (e)=>{
+  if((e.ctrlKey||e.metaKey) && e.key==="s"){ e.preventDefault(); debounceSave(); }
+  if((e.ctrlKey||e.metaKey) && e.key==="k"){ e.preventDefault(); searchBox.focus(); }
+  if(e.key==="Escape"){ if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); }
+});
+
+/* ---------------------------------------------------------------
+   Init
+--------------------------------------------------------------- */
+openNote(currentId);
+renderSidebar();
+
+const BUILD_DATE = "2026-11-30";
+const BUILD_TIME = "16:09 UTC";
+document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
+
+})();
+</script>
+</body>
+</html>
