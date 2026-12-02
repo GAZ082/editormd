@@ -375,12 +375,17 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <div class="overlay" id="aiOverlay">
   <div class="modal" id="aiModal">
     <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-sparks"/></svg> AI Notes Assistant</h2>
-    <p class="small">Chat with Gemini about your notes. It can list, search and read them for context; letting it create, edit or delete notes is opt-in below.</p>
-    <label>Gemini API key</label>
-    <input id="aiApiKey" type="password" placeholder="AIza…">
-    <div class="hint"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free Gemini API key →</a> Free-tier models have no cost up to their daily quota — check <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener">current free models</a> if the one below stops working. Stored only in your browser's local storage.</div>
+    <p class="small">Chat about your notes. It can list, search and read them for context; letting it create, edit or delete notes is opt-in below.</p>
+    <label>Provider</label>
+    <select id="aiProvider">
+      <option value="google">Google (Gemini)</option>
+      <option value="anthropic">Anthropic (Claude)</option>
+    </select>
+    <label id="aiApiKeyLabel">API key</label>
+    <input id="aiApiKey" type="password" placeholder="">
+    <div class="hint"><a id="aiKeyLink" href="#" target="_blank" rel="noopener"></a> <span id="aiKeyHint"></span> Stored only in your browser's local storage.</div>
     <label>Model</label>
-    <input id="aiModel" placeholder="gemini-3.5-flash-lite">
+    <input id="aiModel" placeholder="">
     <div class="row" style="justify-content:space-between; align-items:center; margin-top:10px">
       <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="aiAllowEdit" style="width:auto"> Allow it to create / edit / delete notes</label>
       <button id="aiClearChat" class="icon" title="Clear chat"><svg class="ico"><use href="#i-trash"/></svg></button>
@@ -449,15 +454,32 @@ function loadSettings(){
   const defaults = {
     theme:"theme-light", tabSize:2, collapsedFolders:[],
     github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
-    gemini:{ apiKey:"", model:"gemini-3.5-flash-lite", allowEdit:false }
+    ai:{
+      provider:"google", allowEdit:false,
+      google:{ apiKey:"", model:"gemini-3.5-flash-lite" },
+      anthropic:{ apiKey:"", model:"claude-sonnet-5" }
+    }
   };
   try{
     const raw = localStorage.getItem(SETTINGS_KEY);
     if(raw){
       const parsed = JSON.parse(raw);
+      // One-time migration from the earlier Gemini-only settings shape
+      // (settings.gemini) to the multi-provider settings.ai shape.
+      if(parsed.gemini && !parsed.ai){
+        parsed.ai = {
+          provider:"google", allowEdit: !!parsed.gemini.allowEdit,
+          google:{ apiKey: parsed.gemini.apiKey||"", model: parsed.gemini.model||"gemini-3.5-flash-lite" },
+          anthropic:{ apiKey:"", model:"claude-sonnet-5" }
+        };
+        delete parsed.gemini;
+      }
       return Object.assign({}, defaults, parsed, {
         github: Object.assign({}, defaults.github, parsed.github),
-        gemini: Object.assign({}, defaults.gemini, parsed.gemini)
+        ai: Object.assign({}, defaults.ai, parsed.ai, {
+          google: Object.assign({}, defaults.ai.google, parsed.ai && parsed.ai.google),
+          anthropic: Object.assign({}, defaults.ai.anthropic, parsed.ai && parsed.ai.anthropic)
+        })
       });
     }
   }catch(e){}
@@ -1643,14 +1665,29 @@ $("#btnQuickSync").addEventListener("click", async ()=>{
 });
 
 /* ---------------------------------------------------------------
-   AI notes assistant (Gemini API, tool-calling against local notes)
+   AI notes assistant (Google Gemini or Anthropic Claude API,
+   tool-calling against local notes)
 
-   Uses the free-tier Gemini API with your own API key (stored locally,
-   same as the GitHub token) — this app has no backend, so it can't run
-   a real MCP server; instead the model gets a small set of note-related
+   Uses your own API key for whichever provider you pick (stored locally,
+   same as the GitHub token) — this app has no backend, so it can't run a
+   real MCP server; instead the model gets a small set of note-related
    tools (list/search/read, and optionally create/update/delete) that run
    entirely in this browser against the notes already stored here.
 --------------------------------------------------------------- */
+const AI_DEFAULT_MODEL = { google:"gemini-3.5-flash-lite", anthropic:"claude-sonnet-5" };
+const AI_PROVIDER_INFO = {
+  google: {
+    keyLabel: "Gemini API key", keyPlaceholder: "AIza…",
+    keyLink: "https://aistudio.google.com/apikey", keyLinkText: "Get a free Gemini API key →",
+    hint: 'Free-tier models have no cost up to their daily quota — check <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener">current free models</a> if the one below stops working.'
+  },
+  anthropic: {
+    keyLabel: "Anthropic API key", keyPlaceholder: "sk-ant-…",
+    keyLink: "https://console.anthropic.com/settings/keys", keyLinkText: "Get an Anthropic API key →",
+    hint: "Billed pay-per-token at console.anthropic.com — separate from any Claude.ai subscription, and not free-tier."
+  }
+};
+
 const aiOverlay = $("#aiOverlay");
 const aiChatLog = $("#aiChatLog");
 aiChatLog.addEventListener("click", handleRenderedClick);
@@ -1658,17 +1695,36 @@ let aiChat = []; // transient; not persisted — cleared on reload or "Clear cha
 let aiBusy = false;
 
 function aiConf(){
+  const provider = $("#aiProvider").value;
   const apiKey = $("#aiApiKey").value.trim();
-  const model = $("#aiModel").value.trim() || "gemini-3.5-flash-lite";
+  const model = $("#aiModel").value.trim() || AI_DEFAULT_MODEL[provider];
   const allowEdit = $("#aiAllowEdit").checked;
-  settings.gemini = { apiKey, model, allowEdit };
+  settings.ai.provider = provider;
+  settings.ai.allowEdit = allowEdit;
+  settings.ai[provider] = { apiKey, model };
   saveSettings();
-  return { apiKey, model, allowEdit };
+  return { provider, apiKey, model, allowEdit };
 }
+// Swaps the API-key/model fields and the help text to match whichever
+// provider is selected, without clobbering the other provider's saved key.
+function loadAiProviderFields(){
+  const provider = $("#aiProvider").value;
+  const slot = settings.ai[provider] || {};
+  const info = AI_PROVIDER_INFO[provider];
+  $("#aiApiKey").value = slot.apiKey||"";
+  $("#aiApiKey").placeholder = info.keyPlaceholder;
+  $("#aiApiKeyLabel").textContent = info.keyLabel;
+  $("#aiModel").value = slot.model || AI_DEFAULT_MODEL[provider];
+  $("#aiModel").placeholder = AI_DEFAULT_MODEL[provider];
+  $("#aiKeyLink").href = info.keyLink;
+  $("#aiKeyLink").textContent = info.keyLinkText;
+  $("#aiKeyHint").innerHTML = info.hint;
+}
+$("#aiProvider").addEventListener("change", loadAiProviderFields);
 function openAiModal(){
-  $("#aiApiKey").value = settings.gemini.apiKey||"";
-  $("#aiModel").value = settings.gemini.model||"gemini-3.5-flash-lite";
-  $("#aiAllowEdit").checked = !!settings.gemini.allowEdit;
+  $("#aiProvider").value = settings.ai.provider||"google";
+  loadAiProviderFields();
+  $("#aiAllowEdit").checked = !!settings.ai.allowEdit;
   $("#aiStatus").className = "statusmsg";
   aiOverlay.classList.add("show");
   $("#aiInput").focus();
@@ -1749,7 +1805,7 @@ function aiExecTool(name, args){
       return { id:n.id, title:n.title, content:n.content, updated:n.updated };
     }
     case "create_note": {
-      if(!settings.gemini.allowEdit) return { error:"Editing is not enabled." };
+      if(!settings.ai.allowEdit) return { error:"Editing is not enabled." };
       const content = args.content || "# Untitled\n";
       const title = extractH1(content) || "Untitled";
       const fresh = { id:uid(), title, content, updated: nowIso() };
@@ -1758,7 +1814,7 @@ function aiExecTool(name, args){
       return { id:fresh.id, title:fresh.title };
     }
     case "update_note": {
-      if(!settings.gemini.allowEdit) return { error:"Editing is not enabled." };
+      if(!settings.ai.allowEdit) return { error:"Editing is not enabled." };
       const n = getNote(args.id);
       if(!n) return { error:"No note with id "+args.id };
       n.content = args.content;
@@ -1769,7 +1825,7 @@ function aiExecTool(name, args){
       return { id:n.id, title:n.title };
     }
     case "delete_note": {
-      if(!settings.gemini.allowEdit) return { error:"Editing is not enabled." };
+      if(!settings.ai.allowEdit) return { error:"Editing is not enabled." };
       const n = getNote(args.id);
       if(!n) return { error:"No note with id "+args.id };
       const proceed = confirm(`The AI assistant wants to delete "${n.title}". Allow this?`);
@@ -1791,75 +1847,137 @@ const AI_SYSTEM_PROMPT =
   "(create_note/update_note/delete_note) are available, only use them when the user clearly asks for a change; "+
   "otherwise propose the change in words and ask first. Keep replies concise.";
 
-async function aiRequest(c, contents){
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(c.model)}:generateContent?key=${encodeURIComponent(c.apiKey)}`;
-  const body = {
-    contents,
-    systemInstruction: { parts:[{ text: AI_SYSTEM_PROMPT }] },
-    tools: [{ functionDeclarations: aiToolList(c.allowEdit) }]
-  };
-  let res;
+async function aiFetch(url, opts){
   try{
-    res = await fetch(url, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
+    return await fetch(url, opts);
   }catch(networkErr){
     throw new Error(
       "Network request was blocked. If you're viewing this inside a Claude.ai artifact preview, outbound "+
       "requests are sandboxed — download this page as an .html file and open it directly in your browser to use the AI assistant."
     );
   }
+}
+
+// Each provider's call function takes the conversation history in that
+// provider's own native shape and returns a normalized result:
+//   { finalText, calls:[{id,name,args}], assistantTurn, buildToolResultTurn(results) }
+// assistantTurn/buildToolResultTurn are already in that provider's native
+// shape, ready to push straight back into history — this keeps runAiTurn
+// itself provider-agnostic.
+async function aiCallGoogle(c, history){
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(c.model)}:generateContent?key=${encodeURIComponent(c.apiKey)}`;
+  const body = {
+    contents: history,
+    systemInstruction: { parts:[{ text: AI_SYSTEM_PROMPT }] },
+    tools: [{ functionDeclarations: aiToolList(c.allowEdit) }]
+  };
+  const res = await aiFetch(url, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
   if(res.status!==200){
     const t = await res.text();
     throw new Error("Gemini API error "+res.status+": "+t.slice(0,300));
   }
-  return res.json();
+  const data = await res.json();
+  const candidate = data.candidates && data.candidates[0];
+  const content = (candidate && candidate.content) || { role:"model", parts:[] };
+  const parts = content.parts || [];
+  const calls = parts.filter(p=>p.functionCall).map(p=>({ id:null, name:p.functionCall.name, args:p.functionCall.args||{} }));
+  const finalText = calls.length ? null : (parts.map(p=>p.text||"").join("").trim() || "(no response)");
+  return {
+    finalText, calls,
+    // Echo the model's turn back verbatim (not just the functionCall fields we
+    // need) — newer models attach a thought_signature to each part that the
+    // API requires to be replayed unchanged, or it errors on the next call.
+    assistantTurn: { role: content.role || "model", parts: content.parts },
+    // The API rejects a "function" role for tool results — function
+    // responses travel back as a "user" turn instead.
+    buildToolResultTurn: (results) => ({
+      role:"user",
+      parts: calls.map((call,i)=>({ functionResponse:{ name: call.name, response:{ result: results[i] } } }))
+    })
+  };
+}
+
+async function aiCallAnthropic(c, history){
+  const url = "https://api.anthropic.com/v1/messages";
+  const body = {
+    model: c.model,
+    max_tokens: 1536,
+    system: AI_SYSTEM_PROMPT,
+    messages: history,
+    tools: aiToolList(c.allowEdit).map(t=>({ name:t.name, description:t.description, input_schema:t.parameters }))
+  };
+  const res = await aiFetch(url, {
+    method:"POST",
+    headers:{
+      "content-type":"application/json",
+      "x-api-key": c.apiKey,
+      "anthropic-version":"2023-06-01",
+      // Anthropic's API otherwise refuses CORS requests from a browser —
+      // this opt-in header is exactly for "my own key, my own browser" tools
+      // like this one. The key is visible in devtools either way; that's the
+      // same trade-off the GitHub PAT and Gemini key already make here.
+      "anthropic-dangerous-direct-browser-access":"true"
+    },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if(res.status!==200){
+    const msg = (data && data.error && data.error.message) || JSON.stringify(data).slice(0,300);
+    throw new Error("Anthropic API error "+res.status+": "+msg);
+  }
+  const content = data.content || [];
+  const toolBlocks = content.filter(b=>b.type==="tool_use");
+  const calls = toolBlocks.map(b=>({ id:b.id, name:b.name, args:b.input||{} }));
+  const finalText = calls.length ? null : (content.filter(b=>b.type==="text").map(b=>b.text).join("").trim() || "(no response)");
+  return {
+    finalText, calls,
+    assistantTurn: { role:"assistant", content },
+    buildToolResultTurn: (results) => ({
+      role:"user",
+      content: toolBlocks.map((b,i)=>({ type:"tool_result", tool_use_id:b.id, content: JSON.stringify(results[i]) }))
+    })
+  };
+}
+
+function aiBuildInitialHistory(provider, chat){
+  const turns = chat.filter(m=>m.role==="user"||m.role==="ai");
+  if(provider==="anthropic"){
+    return turns.map(m=>({ role: m.role==="user"?"user":"assistant", content:[{ type:"text", text:m.text }] }));
+  }
+  return turns.map(m=>({ role: m.role==="user"?"user":"model", parts:[{ text:m.text }] }));
 }
 
 async function runAiTurn(userText){
   const c = aiConf();
-  if(!c.apiKey){ setAiStatus("A Gemini API key is required.", true); return; }
+  if(!c.apiKey){ setAiStatus("An API key is required.", true); return; }
 
   aiChat.push({ role:"user", text:userText });
   renderAiChat();
 
-  const history = [];
-  for(const m of aiChat){
-    if(m.role==="user") history.push({ role:"user", parts:[{ text:m.text }] });
-    else if(m.role==="ai") history.push({ role:"model", parts:[{ text:m.text }] });
-    // tool/err entries are UI-only scaffolding, not replayed into the model's history
-  }
+  const history = aiBuildInitialHistory(c.provider, aiChat);
+  const callProvider = c.provider==="anthropic" ? aiCallAnthropic : aiCallGoogle;
 
   aiBusy = true; setAiStatus("Thinking…", false);
   try{
     let turns = 0;
     while(turns++ < 8){
-      const data = await aiRequest(c, history);
-      const candidate = data.candidates && data.candidates[0];
-      const content = candidate && candidate.content;
-      const parts = (content && content.parts) || [];
-      const calls = parts.filter(p=>p.functionCall).map(p=>p.functionCall);
+      const result = await callProvider(c, history);
 
-      if(!calls.length){
-        const text = parts.map(p=>p.text||"").join("").trim() || "(no response)";
-        aiChat.push({ role:"ai", text });
+      if(!result.calls.length){
+        aiChat.push({ role:"ai", text: result.finalText || "(no response)" });
         renderAiChat();
         setAiStatus("", false); $("#aiStatus").className = "statusmsg";
         return;
       }
 
-      // Echo the model's turn back verbatim (not just the functionCall fields we
-      // need) — newer models attach a thought_signature to each part that the
-      // API requires to be replayed unchanged, or it errors on the next call.
-      history.push({ role: content.role || "model", parts: content.parts });
-      const responseParts = [];
-      for(const fc of calls){
-        aiChat.push({ role:"tool", text:"→ "+fc.name+"("+JSON.stringify(fc.args||{}).slice(0,120)+")" });
-        const result = aiExecTool(fc.name, fc.args);
-        responseParts.push({ functionResponse:{ name: fc.name, response: { result } } });
+      history.push(result.assistantTurn);
+      const results = [];
+      for(const toolCall of result.calls){
+        aiChat.push({ role:"tool", text:"→ "+toolCall.name+"("+JSON.stringify(toolCall.args||{}).slice(0,120)+")" });
+        results.push(aiExecTool(toolCall.name, toolCall.args));
       }
       renderAiChat();
-      // The API rejects a "function" role for tool results — function
-      // responses travel back as a "user" turn instead.
-      history.push({ role:"user", parts: responseParts });
+      history.push(result.buildToolResultTurn(results));
     }
     aiChat.push({ role:"err", text:"Stopped after several tool calls without a final answer — try rephrasing." });
     renderAiChat();
@@ -2085,7 +2203,7 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "18:00 UTC";
+const BUILD_TIME = "18:10 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
