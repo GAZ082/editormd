@@ -357,6 +357,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     </div>
     <div class="statusmsg" id="ghStatus"></div>
     <div class="progress-wrap" id="ghProgressWrap"><div class="progress-bar" id="ghProgressBar"></div></div>
+    <div class="row" id="ghCancelRow" style="display:none"><button id="ghCancel"><svg class="ico"><use href="#i-xmark"/></svg> Cancel</button></div>
     <div class="row">
       <button id="ghTest"><svg class="ico"><use href="#i-shield-check"/></svg> Test Connection</button>
       <button id="ghPull"><svg class="ico"><use href="#i-transfer-down"/></svg> Pull All</button>
@@ -1712,11 +1713,22 @@ function setGhStatus(msg, isErr){
 }
 const ghProgressWrap = $("#ghProgressWrap");
 const ghProgressBar = $("#ghProgressBar");
+// Cancel stops a running Push All / Pull All before its next note; anything
+// already transferred stays transferred (and recorded as synced).
+let ghCancelRequested = false;
+$("#ghCancel").addEventListener("click", ()=>{
+  ghCancelRequested = true;
+  $("#ghCancel").disabled = true;
+  setGhStatus("Cancelling after the current note…", false);
+});
 function setGhProgress(done, total){
+  if(done===0){ ghCancelRequested = false; $("#ghCancel").disabled = false; }
+  $("#ghCancelRow").style.display = "";
   ghProgressWrap.classList.add("show");
   ghProgressBar.style.width = (total>0 ? Math.min(100,(done/total)*100) : 0) + "%";
 }
 function clearGhProgress(){
+  $("#ghCancelRow").style.display = "none";
   ghProgressWrap.classList.remove("show");
   ghProgressBar.style.width = "0%";
 }
@@ -1836,6 +1848,10 @@ function noteFilePath(c, n){
   // living in that subfolder when its title changes — only the filename part
   // is recomputed. Only a brand-new, never-synced note defaults to the
   // configured root path (c.path).
+  // A file that was pulled with a name the app wouldn't have generated itself
+  // (index.md, "My Note.md", accented names…) keeps its path: we never move or
+  // rename files just because our title->filename convention differs.
+  if(n.ghKeepPath && n.ghRepoKey===repoKey(c) && n.ghPath) return n.ghPath;
   const dir = (n.ghRepoKey===repoKey(c) && n.ghPath && n.ghPath.includes("/"))
     ? n.ghPath.slice(0, n.ghPath.lastIndexOf("/"))
     : c.path;
@@ -1888,12 +1904,29 @@ async function handleRenameIfNeeded(c, n, newPath, key, confirmEach){
   return true;
 }
 
+// Notes synced by an earlier version have no ghKeepPath flag yet. If such a
+// note is unchanged but its path differs from what the title would give, the
+// file was named by someone/something else: pin its path.
+function migrateKeepPaths(c, key){
+  for(const n of state.notes){
+    if(n.ghKeepPath===undefined && n.ghPath && n.ghRepoKey===key){
+      const base = n.ghPath.slice(n.ghPath.lastIndexOf("/")+1).replace(/\.md$/,"");
+      const looksGenerated = /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(base) && base!=="index" && base!=="readme";
+      n.ghKeepPath = n.ghSyncedHash===contentHash(n.content)
+        ? noteFilePath(c, n)!==n.ghPath   // unchanged: any mismatch means foreign naming
+        : !looksGenerated;                // edited: only rename files that look app-generated
+    }
+  }
+}
+
 async function runPushOne(){
   const c = ghConf();
   if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
   const n = getNote(currentId);
-  n.title = titleInput.value || "Untitled"; n.content = editor.value;
+  n.title = titleInput.value || "Untitled";
   const key = repoKey(c);
+  migrateKeepPaths(c, key);
+  n.content = editor.value;
   setGhStatus("Checking…", false);
   try{
     const path = noteFilePath(c, n);
@@ -1948,10 +1981,13 @@ async function runPushAll(){
       }
     }
 
+    migrateKeepPaths(c, key);
     let count=0, skipped=0, unchanged=0;
     const total = state.notes.length;
     setGhProgress(0, total);
+    let cancelled = false;
     for(const n of state.notes){
+      if(ghCancelRequested){ cancelled = true; break; }
       setGhStatus(`Pushing… ${count+skipped+unchanged+1}/${total} (${n.title})`, false);
       const path = noteFilePath(c, n);
       // Unchanged since the last sync (same repo, same path, same content):
@@ -1978,7 +2014,7 @@ async function runPushAll(){
     }
     saveState();
     clearGhProgress();
-    setGhStatus("✓ Pushed "+count+" note(s)."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : ""), false);
+    setGhStatus((cancelled ? "Cancelled. Pushed " : "✓ Pushed ")+count+" note(s)."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : ""), false);
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
@@ -2016,7 +2052,9 @@ async function runPull(){
 
     let added=0, updated=0;
     setGhProgress(0, files.length);
+    let cancelled = false;
     for(let i=0; i<files.length; i++){
+      if(ghCancelRequested){ cancelled = true; break; }
       const f = files[i];
       setGhStatus(`Pulling… ${i+1}/${files.length} (${f.path})`, false);
       const data = await ghGetFile(c, f.path);
@@ -2029,10 +2067,12 @@ async function runPull(){
       if(existing){
         existing.content = content; existing.title = title; existing.updated = pulledStamp(content);
         markSynced(existing, f.path, data.sha, content, key);
+        existing.ghKeepPath = noteFilePath(c, existing)!==f.path;
         updated++;
       } else {
         const fresh = { id:uid(), title: title||f.name, content, updated: pulledStamp(content) };
         markSynced(fresh, f.path, data.sha, content, key);
+        fresh.ghKeepPath = noteFilePath(c, fresh)!==f.path;
         state.notes.push(fresh);
         added++;
       }
@@ -2041,7 +2081,8 @@ async function runPull(){
     }
     renderPreview();
     clearGhProgress();
-    setGhStatus(`✓ Pulled: ${added} added, ${updated} updated.`, false);
+    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated.`, false);
+    return cancelled;
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
@@ -2052,7 +2093,7 @@ $("#ghPull").addEventListener("click", runPull);
 $("#btnQuickSync").addEventListener("click", async ()=>{
   openGhModal();
   setGhStatus("Syncing…", false);
-  await runPull();
+  if(await runPull()) return; // cancelled: don't go on to push
   await runPushAll();
 });
 
@@ -2633,9 +2674,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "19:13 UTC";
+const BUILD_TIME = "19:22 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "b5a762f";
+const BUILD_COMMIT = "6220629";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
