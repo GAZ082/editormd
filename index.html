@@ -467,7 +467,7 @@ function saveState(){
 }
 function loadSettings(){
   const defaults = {
-    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false,
+    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false, ghTrees:{},
     github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
     ai:{
       provider:"google", allowEdit:false,
@@ -1473,6 +1473,7 @@ $("#btnDelete").addEventListener("click", ()=>{
   if(state.notes.length<=1){ alert("Can't delete the last note."); return; }
   if(!confirm("Delete this note? This can't be undone locally.")) return;
   state.notes = state.notes.filter(n=>n.id!==currentId);
+  invalidateSyncCache();
   saveState();
   currentId = state.notes[0].id;
   openNote(currentId);
@@ -1799,13 +1800,29 @@ async function ghDeleteFile(c, filePath, sha, message){
 // Recursively lists every .md file under c.path, including subfolders, in one
 // request via the Git Trees API (the plain Contents API only lists one
 // directory level, which is why nested notes used to be invisible to Pull).
-async function ghListDirRecursive(c){
+// Remembers, per repo/branch/folder, the tree sha we last fully synced with.
+// If the branch still has that exact tree, nothing changed remotely and Pull
+// needs no further requests. A locally deleted note forgets it, so Pull can
+// bring that note back.
+function invalidateSyncCache(){ settings.ghTrees = {}; saveSettings(); }
+function rememberTree(key, treeSha){ settings.ghTrees = settings.ghTrees||{}; settings.ghTrees[key] = treeSha; saveSettings(); }
+
+// -> { files:[{path,name,sha}], treeSha, unchanged }. One small request for
+// the branch head; the (larger) recursive tree is only downloaded when its
+// sha differs from knownTreeSha.
+let ghListCache = { id:"", treeSha:"", files:null }; // last listing, so Pull→Push (Sync) lists once
+async function ghListDirRecursive(c, knownTreeSha){
   const refUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/branches/${encodeURIComponent(c.branch)}`;
   const refRes = await ghRequest(refUrl, { headers: ghHeaders(c.token) });
   if(refRes.status===404) throw new Error("Branch "+c.branch+" not found.");
   if(refRes.status!==200) throw new Error("GitHub error "+refRes.status+" reading branch "+c.branch);
   const branchData = await refRes.json();
   const treeSha = branchData.commit.commit.tree.sha;
+  const cacheId = repoKey(c);
+  if(ghListCache.id===cacheId && ghListCache.treeSha===treeSha && ghListCache.files){
+    return { files:ghListCache.files, treeSha, unchanged: !!knownTreeSha && knownTreeSha===treeSha };
+  }
+  if(knownTreeSha && knownTreeSha===treeSha) return { files:[], treeSha, unchanged:true };
 
   const treeUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/git/trees/${treeSha}?recursive=1`;
   const treeRes = await ghRequest(treeUrl, { headers: ghHeaders(c.token) });
@@ -1814,11 +1831,23 @@ async function ghListDirRecursive(c){
   if(treeData.truncated){
     setGhStatus("Warning: this repo's file tree is very large — some deeply nested files may not have been found.", true);
   }
-
   const prefix = c.path ? c.path+"/" : "";
-  return treeData.tree
+  const files = treeData.tree
     .filter(item => item.type==="blob" && item.path.endsWith(".md") && item.path.startsWith(prefix))
     .map(item => ({ path: item.path, name: item.path.slice(item.path.lastIndexOf("/")+1), sha: item.sha }));
+  if(!treeData.truncated) ghListCache = { id:cacheId, treeSha, files };
+  return { files, treeSha, unchanged:false, truncated:!!treeData.truncated };
+}
+// Git's own blob id for some text (sha1 of "blob <bytes>\0<bytes>"), so local
+// content can be compared with a remote file's sha WITHOUT downloading it.
+// null when the browser has no crypto.subtle (then we fall back to downloading).
+async function gitBlobSha(text){
+  try{
+    const enc = new TextEncoder(), body = enc.encode(text), head = enc.encode("blob "+body.length+"\0");
+    const all = new Uint8Array(head.length+body.length); all.set(head); all.set(body, head.length);
+    const d = await crypto.subtle.digest("SHA-1", all);
+    return [...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,"0")).join("");
+  }catch(e){ return null; }
 }
 
 function extractH1(content){
@@ -1883,7 +1912,7 @@ function markSynced(n, path, sha, content, key){
 // GitHub path. Treat that as a rename: push the new file, then remove the
 // old one — but only after the user confirms, since removing a file is
 // exactly the kind of action this app is careful never to do silently.
-async function planRename(c, n, newPath, key){
+async function planRename(c, n, newPath, key, knownPaths){
   const oldPath = (n.ghRepoKey===key && n.ghPath && n.ghPath!==newPath) ? n.ghPath : null;
   if(!oldPath) return { ok:true, remove:null };
   const proceed = confirm(
@@ -1892,7 +1921,8 @@ async function planRename(c, n, newPath, key){
   );
   if(!proceed) return { ok:false, remove:null };
   let remove = null;
-  try{ if(await ghGetFile(c, oldPath)) remove = oldPath; }
+  if(knownPaths) remove = knownPaths.has(oldPath) ? oldPath : null; // already listed: no request
+  else try{ if(await ghGetFile(c, oldPath)) remove = oldPath; }
   catch(err){ console.warn("Could not look up old file during rename:", err); }
   return { ok:true, remove };
 }
@@ -1935,7 +1965,7 @@ async function ghCommitBatch(c, files, removals, message, shouldCancel, onProgre
     if(/ 422 /.test(e.message)) throw new Error("The branch changed on GitHub while pushing — nothing was pushed. Pull, then try again.");
     throw e;
   }
-  return commit.sha;
+  return { commit:commit.sha, baseTree, tree:tree.sha };
 }
 
 // Notes synced by an earlier version have no ghKeepPath flag yet. If such a
@@ -2005,9 +2035,17 @@ async function runPushAll(){
     // is still non-destructive (it only ever writes the paths below, and
     // never deletes anything unrelated), but if the user actually meant to
     // bring those existing notes INTO this browser, they want Pull, not Push.
+    let listing = null;
+    const getRemote = async()=>{
+      if(!listing){
+        const l = await ghListDirRecursive(c);
+        listing = { map:new Map(l.files.map(f=>[f.path,f.sha])), files:l.files };
+      }
+      return listing;
+    };
     const neverSyncedHere = !state.notes.some(n=>n.ghRepoKey===key);
     if(neverSyncedHere){
-      const remoteFiles = await ghListDirRecursive(c);
+      const remoteFiles = (await getRemote()).files;
       if(remoteFiles.length){
         const proceed = confirm(
           `This browser hasn't synced with ${c.owner}/${c.repo} (${c.branch}) before, and that repo already `+
@@ -2040,18 +2078,25 @@ async function runPushAll(){
         unchanged++; tick(); continue;
       }
       if(claimed.has(path)){ skipped++; tick(); continue; } // two notes, one filename
-      const existing = await ghGetFile(c, path);
+      // One tree listing (fetched once, on first need) tells us every remote
+      // file's sha — no per-note downloads.
+      const remote = await getRemote();
+      const remoteSha = remote.map.get(path) || null;
+      const existing = remoteSha ? { sha:remoteSha } : null;
       // Remote already has exactly this content (e.g. first sync of a note that
       // matches the repo): record the link instead of committing a no-op.
-      if(existing && b64DecodeUtf8(existing.content)===n.content && !(n.ghPath && n.ghPath!==path && n.ghRepoKey===key)){
-        markSynced(n, path, existing.sha, n.content, key);
-        unchanged++; tick(); continue;
+      if(existing && !(n.ghPath && n.ghPath!==path && n.ghRepoKey===key)){
+        let same;
+        const localSha = await gitBlobSha(n.content);
+        if(localSha) same = localSha===remoteSha;
+        else { const f = await ghGetFile(c, path); same = !!f && b64DecodeUtf8(f.content)===n.content; }
+        if(same){ markSynced(n, path, remoteSha, n.content, key); unchanged++; tick(); continue; }
       }
       if(existing && n.ghSha && n.ghSha !== existing.sha){
         const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
         if(!proceed){ skipped++; tick(); continue; }
       }
-      const rn = await planRename(c, n, path, key);
+      const rn = await planRename(c, n, path, key, remote.map);
       if(!rn.ok){ skipped++; tick(); continue; }
       if(rn.remove && !removals.includes(rn.remove)) removals.push(rn.remove);
       claimed.add(path);
@@ -2070,6 +2115,9 @@ async function runPushAll(){
         done=>{ setGhProgress(done, changes.length); setGhStatus(`Uploading… ${done}/${changes.length}`, false); });
       if(sha===null) cancelled = true;
       else{
+        // Our commit sits directly on the tree we last synced with, so the
+        // result is still "fully in sync": remember it for the next Pull.
+        if((settings.ghTrees||{})[key]===sha.baseTree) rememberTree(key, sha.tree);
         for(const f of changes) markSynced(f.n, f.path, f.sha, f.content, key);
         pushed = changes.length;
       }
@@ -2095,7 +2143,9 @@ async function runPull(){
   const key = repoKey(c);
   setGhStatus("Checking…", false);
   try{
-    const files = await ghListDirRecursive(c);
+    const listing = await ghListDirRecursive(c, (settings.ghTrees||{})[key]);
+    if(listing.unchanged){ setGhStatus("✓ Already up to date — nothing to download.", false); return false; }
+    const files = listing.files;
     if(!files.length){ setGhStatus("Nothing to pull — no .md files found at that path.", false); return; }
 
     // Guard local edits that haven't been pushed yet: if a note's content has
@@ -2104,7 +2154,7 @@ async function runPull(){
     const conflicts = state.notes.filter(n =>
       n.ghPath && n.ghRepoKey===key && n.ghSyncedHash &&
       contentHash(n.content) !== n.ghSyncedHash &&
-      files.some(f=>f.path===n.ghPath)
+      files.some(f=>f.path===n.ghPath && f.sha!==n.ghSha)   // only if GitHub's copy actually differs
     );
     if(conflicts.length){
       const proceed = confirm(
@@ -2114,13 +2164,17 @@ async function runPull(){
       if(!proceed){ setGhStatus("Pull cancelled — push your local changes first if you want to keep them.", false); return; }
     }
 
-    let added=0, updated=0;
+    let added=0, updated=0, current=0;
     setGhProgress(0, files.length);
     startGhOp();
     let cancelled = false;
     for(let i=0; i<files.length; i++){
       if(ghCancelRequested){ cancelled = true; break; }
       const f = files[i];
+      // Same file, same sha as at the last sync: we already have this exact
+      // version, so download nothing (and keep any unpushed local edits).
+      const have = state.notes.find(n=> n.ghPath===f.path && n.ghRepoKey===key && n.ghSha===f.sha);
+      if(have){ current++; setGhProgress(i+1, files.length); continue; }
       setGhStatus(`Pulling… ${i+1}/${files.length} (${f.path})`, false);
       const data = await ghGetFile(c, f.path);
       if(!data){ setGhProgress(i+1, files.length); continue; }
@@ -2146,7 +2200,8 @@ async function runPull(){
     }
     renderPreview();
     clearGhProgress();
-    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated.`, false);
+    if(!cancelled && !listing.truncated) rememberTree(key, listing.treeSha);
+    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated, ${current} already current (not downloaded).`, false);
     return cancelled;
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
@@ -2366,6 +2421,7 @@ function aiExecTool(name, args){
       const proceed = confirm(`The AI assistant wants to delete "${n.title}". Allow this?`);
       if(!proceed) return { error:"User declined the deletion." };
       state.notes = state.notes.filter(x=>x.id!==n.id);
+      invalidateSyncCache();
       saveState(); renderSidebar();
       if(currentId===n.id){ currentId = state.notes[0]? state.notes[0].id : null; openNote(currentId); }
       return { deleted:n.id };
@@ -2739,9 +2795,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "20:30 UTC";
+const BUILD_TIME = "20:37 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "72f56b8";
+const BUILD_COMMIT = "4dc80af";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
