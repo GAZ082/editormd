@@ -1948,26 +1948,37 @@ async function runPushAll(){
       }
     }
 
-    let count=0, skipped=0;
+    let count=0, skipped=0, unchanged=0;
     const total = state.notes.length;
     setGhProgress(0, total);
     for(const n of state.notes){
-      setGhStatus(`Pushing… ${count+skipped+1}/${total} (${n.title})`, false);
+      setGhStatus(`Pushing… ${count+skipped+unchanged+1}/${total} (${n.title})`, false);
       const path = noteFilePath(c, n);
+      // Unchanged since the last sync (same repo, same path, same content):
+      // nothing to push, so no request at all.
+      if(n.ghSha && n.ghRepoKey===key && n.ghPath===path && n.ghSyncedHash===contentHash(n.content)){
+        unchanged++; setGhProgress(count+skipped+unchanged, total); continue;
+      }
       const existing = await ghGetFile(c, path);
+      // Remote already has exactly this content (e.g. first sync of a note that
+      // matches the repo): record the link instead of creating a no-op commit.
+      if(existing && b64DecodeUtf8(existing.content)===n.content && !(n.ghPath && n.ghPath!==path && n.ghRepoKey===key)){
+        markSynced(n, path, existing.sha, n.content, key);
+        unchanged++; setGhProgress(count+skipped+unchanged, total); continue;
+      }
       if(existing && n.ghSha && n.ghSha !== existing.sha){
         const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
-        if(!proceed){ skipped++; setGhProgress(count+skipped, total); continue; }
+        if(!proceed){ skipped++; setGhProgress(count+skipped+unchanged, total); continue; }
       }
-      if(!(await handleRenameIfNeeded(c, n, path, key, true))){ skipped++; setGhProgress(count+skipped, total); continue; }
+      if(!(await handleRenameIfNeeded(c, n, path, key, true))){ skipped++; setGhProgress(count+skipped+unchanged, total); continue; }
       const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
       markSynced(n, path, res.content.sha, n.content, key);
       count++;
-      setGhProgress(count+skipped, total);
+      setGhProgress(count+skipped+unchanged, total);
     }
     saveState();
     clearGhProgress();
-    setGhStatus("✓ Pushed "+count+" note(s)."+(skipped? " ("+skipped+" skipped.)" : ""), false);
+    setGhStatus("✓ Pushed "+count+" note(s)."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : ""), false);
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
@@ -2622,7 +2633,7 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "18:28 UTC";
+const BUILD_TIME = "18:35 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
