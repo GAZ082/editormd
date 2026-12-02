@@ -2633,8 +2633,11 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "18:35 UTC";
-document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
+const BUILD_TIME = "19:13 UTC";
+// A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
+const BUILD_COMMIT = "b5a762f";
+document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
+document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
 })();
 </script>
