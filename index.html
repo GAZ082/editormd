@@ -156,6 +156,19 @@ a{color:var(--link)}
   padding:0 7px; border-radius:10px; font-size:.85em; cursor:pointer; white-space:nowrap;
 }
 #preview .tag:hover{ text-decoration:underline }
+#preview details.fm{margin:0 0 18px; border:1px solid var(--border); border-radius:8px; background:var(--bg-alt); font-size:13px}
+#preview .fm-sum{cursor:pointer; padding:6px 10px; color:var(--text-dim); font-size:11px; text-transform:uppercase; letter-spacing:.06em; user-select:none}
+#preview .fm table{border-collapse:collapse; width:100%; margin:0}
+#preview .fm th,#preview .fm td{border:none; border-top:1px solid var(--border); padding:5px 10px; vertical-align:top; text-align:left}
+#preview .fm th{width:1%; white-space:nowrap; color:var(--text-dim); font-weight:500}
+#preview .fm table.fm-sub th,#preview .fm table.fm-sub td{padding:2px 8px}
+#preview .fm-chip{display:inline-block; background:var(--code-bg); border-radius:10px; padding:0 8px; margin:1px 2px 1px 0}
+#preview .fm-null{color:var(--text-dim)}
+#preview .fm-bool.yes{color:var(--accent)}
+#preview .fm-bool.no{color:var(--text-dim)}
+#preview .fm-error{border-color:var(--warn)}
+#preview .fm-msg{padding:0 10px 6px; color:var(--warn); font-size:12px}
+#preview .fm-error pre{margin:0 10px 10px}
 .backlinks{margin-top:24px; padding-top:12px; border-top:1px dashed var(--border); color:var(--text-dim); font-size:12px}
 .backlinks b{color:var(--text)}
 
@@ -453,7 +466,7 @@ function saveState(){
 }
 function loadSettings(){
   const defaults = {
-    theme:"theme-light", tabSize:2, collapsedFolders:[],
+    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false,
     github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
     ai:{
       provider:"google", allowEdit:false,
@@ -500,7 +513,13 @@ if(state.notes.length === 0){
   const id = uid();
   state.notes.push({
     id, title:"Welcome", content:
-`# Welcome to Lite MD 👋
+`---
+title: Welcome to Lite MD
+tags: [welcome, guide]
+created: ${nowIso().slice(0,10)}
+---
+
+# Welcome to Lite MD 👋
 
 A lightweight, no-dependency Markdown notebook that runs entirely in your browser.
 
@@ -509,6 +528,7 @@ A lightweight, no-dependency Markdown notebook that runs entirely in your browse
 - **Linked notes** — type [[Second Note]] to link to (or create) another note
 - A **graph view** of how your notes connect (click the Graph button)
 - **Themes** — light, dark, sepia, solarized, nord, dracula, forest
+- **YAML frontmatter** — the block above feeds tags, dates and properties
 - **GitHub sync** — back up your notes as .md files in a repo of your choice
 
 Try creating a new note and linking back here with [[Welcome]].
@@ -750,13 +770,299 @@ function extractLinks(content){
 }
 function getNote(id){ return state.notes.find(n=>n.id===id); }
 
+/* ---------------------------------------------------------------
+   YAML frontmatter
+   A note may start with a '---' fenced YAML block (Obsidian/Hugo/Jekyll
+   style). We parse a practical YAML subset (scalars, quoted strings, inline
+   and block lists, nested maps, block scalars, comments) with no dependency.
+   It never throws: unparseable blocks are reported via .error and shown raw.
+--------------------------------------------------------------- */
+/* FM-BEGIN */
+const YAML_KEY_RE = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s:#\[\]{},&*!|>%@`'"\-][^:]*?)\s*:(?:\s+(.*))?$/;
+function yamlStripComment(s){
+  let q = null, depth = 0;
+  for(let i=0;i<s.length;i++){
+    const ch = s[i];
+    if(q){
+      if(ch==="\\" && q==='"'){ i++; continue; }
+      if(ch===q){ if(q==="'" && s[i+1]==="'"){ i++; continue; } q = null; }
+      continue;
+    }
+    if(ch==='"' || ch==="'"){
+      const prev = i===0 ? " " : s[i-1];
+      if(/[\s\[{,]/.test(prev)) q = ch;
+      continue;
+    }
+    if(ch==="[" || ch==="{") depth++;
+    else if(ch==="]" || ch==="}") depth = Math.max(0, depth-1);
+    else if(ch==="#" && depth===0 && (i===0 || /\s/.test(s[i-1]))) return s.slice(0,i).trimEnd();
+  }
+  return s;
+}
+function yamlFlowDepth(s){
+  let q = null, d = 0;
+  for(let i=0;i<s.length;i++){
+    const ch = s[i];
+    if(q){ if(ch==="\\" && q==='"'){ i++; continue; } if(ch===q) q = null; continue; }
+    if(ch==='"' || ch==="'"){ if(i===0 || /[\s\[{,]/.test(s[i-1])) q = ch; continue; }
+    if(ch==="[" || ch==="{") d++; else if(ch==="]" || ch==="}") d--;
+  }
+  return d;
+}
+function yamlScalar(s){
+  s = s.trim();
+  if(s==="" || s==="~" || /^null$/i.test(s)) return null;
+  if(/^(true|false)$/i.test(s)) return s.toLowerCase()==="true";
+  if(s[0]==='"'){
+    const m = s.match(/^"((?:[^"\\]|\\.)*)"\s*$/);
+    if(m) return m[1].replace(/\\(u[0-9a-fA-F]{4}|.)/g, (x,c)=>
+      c.length>1 ? String.fromCharCode(parseInt(c.slice(1),16)) : ({n:"\n",t:"\t",r:"\r","0":"\0"}[c] ?? c));
+    return s;
+  }
+  if(s[0]==="'"){
+    const m = s.match(/^'((?:[^']|'')*)'\s*$/);
+    return m ? m[1].replace(/''/g,"'") : s;
+  }
+  if(/^[-+]?(?:0|[1-9]\d{0,14})$/.test(s)) return Number(s);
+  if(/^[-+]?(?:\d+\.\d+|\.\d+)(?:[eE][-+]?\d+)?$/.test(s)) return Number(s);
+  return s;
+}
+function yamlFlow(s){
+  let i = 0;
+  const ws = ()=>{ while(i<s.length && /\s/.test(s[i])) i++; };
+  function node(keyCtx){
+    ws();
+    // [[Wiki Link]] is a string, not a nested list
+    const w = s.slice(i).match(/^\[\[[^\[\]|]+(?:\|[^\[\]]+)?\]\]/);
+    if(w){ i += w[0].length; return w[0]; }
+    if(s[i]==="[") return seq();
+    if(s[i]==="{") return map();
+    return tok(keyCtx);
+  }
+  function tok(stopAtColon){
+    ws();
+    if(s[i]==='"' || s[i]==="'"){
+      const q = s[i]; let j = i+1;
+      while(j<s.length){
+        if(s[j]==="\\" && q==='"'){ j += 2; continue; }
+        if(s[j]===q){ if(q==="'" && s[j+1]==="'"){ j += 2; continue; } break; }
+        j++;
+      }
+      const str = yamlScalar(s.slice(i, j+1)); i = j+1; return str;
+    }
+    const start = i;
+    while(i<s.length && !",]}".includes(s[i]) &&
+          !(stopAtColon && s[i]===":" && (i+1>=s.length || /[\s,\]}]/.test(s[i+1])))) i++;
+    return yamlScalar(s.slice(start,i));
+  }
+  function seq(){
+    i++; const out = [];
+    for(;;){
+      ws(); if(i>=s.length) throw new Error("unterminated list");
+      if(s[i]==="]"){ i++; return out; }
+      out.push(node(false)); ws();
+      if(s[i]===",") i++; else if(s[i]!=="]") throw new Error("malformed list");
+    }
+  }
+  function map(){
+    i++; const out = Object.create(null);
+    for(;;){
+      ws(); if(i>=s.length) throw new Error("unterminated map");
+      if(s[i]==="}"){ i++; return out; }
+      const k = tok(true); ws();
+      let v = null;
+      if(s[i]===":"){ i++; v = node(false); ws(); }
+      out[String(k)] = v;
+      if(s[i]===",") i++; else if(s[i]!=="}") throw new Error("malformed map");
+    }
+  }
+  const v = node(false); ws();
+  if(i<s.length) throw new Error("unexpected text after value");
+  return v;
+}
+function yamlParse(text){
+  const L = text.replace(/\r\n?/g,"\n").split("\n");
+  let p = 0, guard = 0;
+  const skippable = s => /^\s*(?:#.*)?$/.test(s);
+  const skip = ()=>{ while(p<L.length && skippable(L[p])) p++; };
+  const indentOf = s => s.match(/^ */)[0].length;
+  const isDash = t => /^-(?:\s|$)/.test(t);
+  const tick = line => {
+    if(++guard>50000) throw new Error("too complex");
+    if(/^ *\t/.test(line)) throw new Error("tab used for indentation (line "+(p+1)+")");
+  };
+  function blockScalar(folded, ind){
+    const lines = []; let bi = -1;
+    while(p<L.length){
+      const l = L[p];
+      if(/^\s*$/.test(l)){ lines.push(""); p++; continue; }
+      const li = indentOf(l);
+      if(li <= ind) break;
+      if(bi<0) bi = li;
+      lines.push(l.slice(Math.min(bi, li)));
+      p++;
+    }
+    while(lines.length && lines[lines.length-1]==="") lines.pop();
+    const txt = lines.join("\n");
+    return folded ? txt.replace(/([^\n])\n(?!\n)/g,"$1 ").replace(/\n\n/g,"\n") : txt;
+  }
+  function value(rest, ind){
+    if(/^[|>][+-]?\d*$/.test(rest)) return blockScalar(rest[0]===">", ind);
+    if(rest[0]==="[" || rest[0]==="{"){
+      let txt = rest;
+      while(yamlFlowDepth(txt)>0 && p<L.length){ txt += " " + yamlStripComment(L[p].trim()); p++; }
+      return yamlFlow(txt);
+    }
+    return yamlScalar(rest);
+  }
+  function node(minIndent){
+    skip(); if(p>=L.length) return null;
+    const line = L[p], ind = indentOf(line);
+    if(ind < minIndent) return null;
+    const t = line.trim();
+    if(isDash(t)) return seq(ind);
+    if(YAML_KEY_RE.test(t)) return map(ind);
+    tick(line); p++;
+    return value(yamlStripComment(t), ind);
+  }
+  function map(ind){
+    const out = Object.create(null);
+    for(;;){
+      skip(); if(p>=L.length) break;
+      const line = L[p]; tick(line);
+      if(indentOf(line) !== ind) break;
+      const t = line.trim();
+      const m = isDash(t) ? null : t.match(YAML_KEY_RE);
+      if(!m) break;
+      const raw = m[1];
+      const key = (raw[0]==='"' || raw[0]==="'") ? String(yamlScalar(raw)) : raw.trim();
+      let rest = yamlStripComment((m[2]||"").trim());
+      p++;
+      if(rest===""){
+        skip();
+        let v = null;
+        if(p<L.length){
+          const ni = indentOf(L[p]), nt = L[p].trim();
+          if(ni > ind) v = node(ni);
+          else if(ni===ind && isDash(nt)) v = seq(ni);
+        }
+        out[key] = v;
+      } else if(/^[|>][+-]?\d*$/.test(rest) || rest[0]==="[" || rest[0]==="{"){
+        out[key] = value(rest, ind);
+      } else {
+        // plain/quoted scalar continued on more-indented following lines
+        while(p<L.length && !skippable(L[p]) && indentOf(L[p])>ind){ rest += " "+yamlStripComment(L[p].trim()); p++; }
+        out[key] = value(rest, ind);
+      }
+    }
+    return out;
+  }
+  function seq(ind){
+    const out = [];
+    for(;;){
+      skip(); if(p>=L.length) break;
+      const line = L[p]; tick(line);
+      if(indentOf(line) !== ind) break;
+      const t = line.trim();
+      if(!isDash(t)) break;
+      const after = t.slice(1);
+      const body = after.trim();
+      const rest = yamlStripComment(body);
+      if(rest===""){
+        p++; skip();
+        out.push(p<L.length && indentOf(L[p])>ind ? node(indentOf(L[p])) : null);
+      } else if(YAML_KEY_RE.test(rest)){
+        // "- key: value": an inline map whose keys align with the first one
+        const col = ind + 1 + (after.length - after.trimStart().length);
+        L[p] = " ".repeat(col) + rest;
+        out.push(map(col));
+      } else {
+        p++; out.push(value(rest, ind));
+      }
+    }
+    return out;
+  }
+  skip();
+  if(p>=L.length) return Object.create(null);
+  const v = node(0);
+  skip();
+  if(p<L.length) throw new Error("unexpected content on line "+(p+1));
+  if(v===null || typeof v!=="object" || Array.isArray(v)) throw new Error("frontmatter must be key: value pairs");
+  return v;
+}
+
+const FM_BLOCK_RE = /^---[ \t]*\r?\n(?:(?:---|\.\.\.)[ \t]*(?:\r?\n|$)|([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$))/;
+const FM_EMPTY = Object.freeze(Object.create(null));
+const FM_PARSE_CACHE = new Map(); // raw block text -> {data, error}
+// -> { has, raw, data, error, body }.  body is the note without its frontmatter.
+function parseFrontmatter(content){
+  content = content || "";
+  const src = content.charCodeAt(0)===0xFEFF ? content.slice(1) : content;
+  const none = { has:false, raw:"", data:FM_EMPTY, error:null, body:content };
+  if(!src.startsWith("---")) return none;
+  const m = FM_BLOCK_RE.exec(src.length>60000 ? src.slice(0,60000) : src);
+  if(!m) return none;
+  const raw = m[1] || "";
+  if(raw.trim()==="") return none; // '---' + '---' is just two horizontal rules
+  const first = raw.split("\n").find(l=>!/^\s*(?:#.*)?$/.test(l));
+  // A pair of '---' rules around prose isn't frontmatter: it must open with "key: …"
+  if(!first || !YAML_KEY_RE.test(first.trim().replace(/\r$/,""))) return none;
+  let parsed = FM_PARSE_CACHE.get(raw);
+  if(!parsed){
+    try{ parsed = { data: yamlParse(raw), error:null }; }
+    catch(e){ parsed = { data: FM_EMPTY, error: e.message }; }
+    if(FM_PARSE_CACHE.size>300) FM_PARSE_CACHE.delete(FM_PARSE_CACHE.keys().next().value);
+    FM_PARSE_CACHE.set(raw, parsed);
+  }
+  return { has:true, raw, data:parsed.data, error:parsed.error, body: src.slice(m[0].length) };
+}
+// Case-insensitive property lookup; first non-empty match among `names` wins.
+function fmGet(data, ...names){
+  const keys = Object.keys(data);
+  for(const name of names){
+    const k = keys.find(k=>k.toLowerCase()===name);
+    if(k!==undefined && data[k]!==null && data[k]!=="") return data[k];
+  }
+  return undefined;
+}
+// tags / tag as a list ("a, b", [a, b], - a) -> clean tag names (no '#', no spaces)
+function fmTags(data){
+  const v = fmGet(data, "tags", "tag");
+  if(v===undefined) return [];
+  const parts = [];
+  if(typeof v==="string") parts.push(...v.split(/[,\s]+/)); // "a, b" or "a b"
+  else (function walk(x){
+    if(Array.isArray(x)) x.forEach(walk);
+    else if(x!==null && typeof x!=="object") parts.push(...String(x).split(","));
+  })(v);
+  return parts.map(s=>s.trim().replace(/^#+/,"").replace(/\s+/g,"-")).filter(Boolean);
+}
+const FM_CREATED_KEYS = ["created","created_at","date_created","creation_date","date"];
+const FM_UPDATED_KEYS = ["updated","updated_at","modified","last_modified","date_modified","last_updated"];
+function fmDateValue(v){
+  if(v===undefined || v===null) return null;
+  const s = String(v).trim();
+  if(!s) return null;
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s+"T00:00:00Z")
+          : new Date(s.replace(/^(\d{4}-\d{2}-\d{2}) (\d)/,"$1T$2"));
+  return isNaN(d) ? null : d.toISOString();
+}
+function noteDates(content){
+  const d = parseFrontmatter(content).data;
+  return { created: fmDateValue(fmGet(d, ...FM_CREATED_KEYS)), updated: fmDateValue(fmGet(d, ...FM_UPDATED_KEYS)) };
+}
+/* FM-END */
+
 /* Tags are #TAG_NAME tokens: '#' immediately followed by a letter (no space),
    distinct from a heading's '# Title' marker (which requires a space after the #). */
 const TAG_TOKEN_RE = /(^|[\s([])#([A-Za-z][\w-]{0,40})/g;
 function extractTags(content){
-  // Strip fenced + inline code so a stray '#' in a code sample is never treated as a tag.
-  let text = content.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
+  const fm = parseFrontmatter(content);
   const seen = new Map(); // lowercase -> original-case display form
+  // Tags declared in frontmatter come first; inline #tags in the body follow.
+  fmTags(fm.data).forEach(t=>{ const k = t.toLowerCase(); if(!seen.has(k)) seen.set(k, t); });
+  // Strip fenced + inline code so a stray '#' in a code sample is never treated as a tag.
+  let text = fm.body.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
   text.split("\n").forEach(line=>{
     // Drop a leading heading marker ('#', '##', ... followed by whitespace) so it
     // isn't mistaken for a tag; any tag later in the same line still counts.
@@ -824,7 +1130,7 @@ function toggleFolder(path){
 function buildNoteItemEl(n, showFolderBadge){
   const div = document.createElement("div");
   div.className = "note-item"+(n.id===currentId?" active":"");
-  const snippet = n.content.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
+  const snippet = parseFrontmatter(n.content).body.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
   const folder = showFolderBadge ? noteSubfolder(n) : "";
   const folderHtml = folder ? `<div class="f"><svg class="ico"><use href="#i-folder"/></svg> ${escapeHtml(folder)}</div>` : "";
   div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div>${folderHtml}<div class="s">${escapeHtml(snippet)}</div>`;
@@ -928,6 +1234,58 @@ function renderTagBar(){
   });
 }
 
+const FM_ISO_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+function fmDateHtml(s){
+  const iso = fmDateValue(s);
+  if(!iso) return escapeHtml(s);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);
+  const txt = dateOnly
+    ? new Date(iso).toLocaleDateString(undefined, { year:"numeric", month:"short", day:"numeric", timeZone:"UTC" })
+    : new Date(iso).toLocaleString(undefined, { dateStyle:"medium", timeStyle:"short" });
+  return `<span class="fm-date" title="${escapeHtml(s)}">${escapeHtml(txt)}</span>`;
+}
+function fmValueHtml(key, v, depth){
+  if(v===null || v===undefined) return '<span class="fm-null">—</span>';
+  if(typeof v==="boolean") return `<span class="fm-bool ${v?"yes":"no"}">${v?"✓ true":"✗ false"}</span>`;
+  if(typeof v==="number") return escapeHtml(String(v));
+  const isTags = /^tags?$/i.test(key);
+  if(Array.isArray(v)){
+    if(!v.length) return '<span class="fm-null">—</span>';
+    if(isTags){
+      return fmTags({ tags:v }).map(t=>`<span class="tag" data-tag="${escapeHtml(t)}">#${escapeHtml(t)}</span>`).join(" ");
+    }
+    return v.map(x=> (x!==null && typeof x==="object")
+      ? `<div class="fm-nest">${fmValueHtml(key, x, depth+1)}</div>`
+      : `<span class="fm-chip">${fmValueHtml(key, x, depth+1)}</span>`).join(" ");
+  }
+  if(typeof v==="object"){
+    const keys = Object.keys(v);
+    if(!keys.length) return '<span class="fm-null">—</span>';
+    if(depth>=3) return `<code>${escapeHtml(JSON.stringify(v))}</code>`;
+    return '<table class="fm-sub"><tbody>'+keys.map(k=>
+      `<tr><th>${escapeHtml(k)}</th><td>${fmValueHtml(k, v[k], depth+1)}</td></tr>`).join("")+'</tbody></table>';
+  }
+  const s = String(v);
+  if(isTags) return fmTags({ tags:s }).map(t=>`<span class="tag" data-tag="${escapeHtml(t)}">#${escapeHtml(t)}</span>`).join(" ");
+  if(FM_ISO_RE.test(s)) return fmDateHtml(s);
+  if(/^https?:\/\/\S+$/.test(s)) return `<a href="${escapeHtml(s)}" target="_blank" rel="noopener">${escapeHtml(s)}</a>`;
+  return s.split("\n").map(inlineMd).join("<br>");
+}
+// The note's frontmatter, shown as a collapsible "Properties" table above the body.
+function renderFrontmatterPanel(fm){
+  if(!fm.has) return "";
+  const open = settings.fmCollapsed ? "" : " open";
+  if(fm.error){
+    return `<details class="fm fm-error"${open}><summary class="fm-sum">Properties — could not parse</summary>`+
+      `<div class="fm-msg">${escapeHtml(fm.error)}</div><pre><code>${escapeHtml(fm.raw)}</code></pre></details>`;
+  }
+  const keys = Object.keys(fm.data);
+  if(!keys.length) return "";
+  return `<details class="fm"${open}><summary class="fm-sum">Properties</summary><table class="fm-table"><tbody>`+
+    keys.map(k=>`<tr><th>${escapeHtml(k)}</th><td>${fmValueHtml(k, fm.data[k], 0)}</td></tr>`).join("")+
+    `</tbody></table></details>`;
+}
+
 function renderPreview(){
   const n = getNote(currentId);
   if(!n){ preview.innerHTML = ""; return; }
@@ -935,7 +1293,8 @@ function renderPreview(){
   // note, so the preview never lags behind what's on screen.
   const liveContent = editor.value;
   const liveTitle = titleInput.value || n.title || "Untitled";
-  let html = renderMarkdown(liveContent);
+  const fm = parseFrontmatter(liveContent);
+  let html = renderFrontmatterPanel(fm) + renderMarkdown(fm.body);
 
   const backlinks = state.notes.filter(o => o.id!==n.id && extractLinks(o.content).some(l=>l.toLowerCase()===liveTitle.toLowerCase()));
   if(backlinks.length){
@@ -968,6 +1327,13 @@ function handleRenderedClick(e){
   openNote(n.id);
 }
 preview.addEventListener("click", handleRenderedClick);
+preview.addEventListener("click", (e)=>{
+  const sum = e.target.closest("summary.fm-sum");
+  if(!sum) return;
+  // click fires before <details> toggles, so "currently open" means "about to collapse"
+  settings.fmCollapsed = sum.parentElement.open;
+  saveSettings();
+});
 
 /* ---------------------------------------------------------------
    Editing
@@ -1444,14 +1810,21 @@ async function ghListDirRecursive(c){
 }
 
 function extractH1(content){
-  // Main title = the first top-level heading ('# Title'); code blocks are
-  // excluded so a stray '#' in a code sample is never mistaken for it.
-  const stripped = content.replace(/```[\s\S]*?```/g, " ");
+  // Main heading = the first top-level heading ('# Title'); code blocks and
+  // frontmatter are excluded so a stray '#' (a YAML comment, a code sample)
+  // is never mistaken for it.
+  const stripped = parseFrontmatter(content).body.replace(/```[\s\S]*?```/g, " ");
   const m = stripped.match(/^[ \t]{0,3}#[ \t]+(.+?)[ \t]*$/m);
   return m ? m[1].trim() : null;
 }
+// A note's main title: frontmatter `title:` if set, else its first '# Heading'.
+function extractMainTitle(content){
+  const t = fmGet(parseFrontmatter(content).data, "title");
+  if(t!==undefined && typeof t!=="object" && String(t).trim()) return String(t).trim();
+  return extractH1(content);
+}
 function noteBaseName(n){
-  return extractH1(n.content) || n.title || "Untitled";
+  return extractMainTitle(n.content) || n.title || "Untitled";
 }
 function noteFilePath(c, n){
   // The filename IS the note's main title (its '# Heading', falling back to
@@ -1598,6 +1971,13 @@ async function runPushAll(){
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
+// Pulled notes keep their real dates (frontmatter updated/created) so the
+// sidebar order reflects when they were written, not when they were pulled.
+function pulledStamp(content){
+  const d = noteDates(content);
+  return d.updated || d.created || nowIso();
+}
+
 async function runPull(){
   const c = ghConf();
   if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
@@ -1633,14 +2013,14 @@ async function runPull(){
       const content = b64DecodeUtf8(data.content);
       // The file's own main title ('# Heading') is the source of truth; fall
       // back to a prettified filename only when the file has no heading.
-      const title = extractH1(content) || f.name.replace(/\.md$/,"").replace(/-/g," ");
+      const title = extractMainTitle(content) || f.name.replace(/\.md$/,"").replace(/-/g," ");
       let existing = state.notes.find(n=> n.ghPath===f.path);
       if(existing){
-        existing.content = content; existing.title = title; existing.updated = nowIso();
+        existing.content = content; existing.title = title; existing.updated = pulledStamp(content);
         markSynced(existing, f.path, data.sha, content, key);
         updated++;
       } else {
-        const fresh = { id:uid(), title: title||f.name, content, updated: nowIso() };
+        const fresh = { id:uid(), title: title||f.name, content, updated: pulledStamp(content) };
         markSynced(fresh, f.path, data.sha, content, key);
         state.notes.push(fresh);
         added++;
@@ -1808,9 +2188,9 @@ function aiToolList(allowEdit){
   ];
   if(allowEdit){
     tools.push(
-      { name:"create_note", description:"Create a new note. The content's first '# Heading' becomes its title.",
+      { name:"create_note", description:"Create a new note. Content may start with a YAML frontmatter block (--- ... ---, e.g. tags, created); the title comes from frontmatter `title:` or the first '# Heading'.",
         parameters:{ type:"object", properties:{ content:{ type:"string", description:"Full Markdown content, starting with a '# Title' heading" } }, required:["content"] } },
-      { name:"update_note", description:"Replace a note's full Markdown content by id.",
+      { name:"update_note", description:"Replace a note's full Markdown content by id. Keep the note's existing frontmatter block unless asked to change it.",
         parameters:{ type:"object", properties:{ id:{ type:"string" }, content:{ type:"string" } }, required:["id","content"] } },
       { name:"delete_note", description:"Permanently delete a note by id. Asks the user to confirm before actually deleting.",
         parameters:{ type:"object", properties:{ id:{ type:"string" } }, required:["id"] } }
@@ -1819,7 +2199,10 @@ function aiToolList(allowEdit){
   return tools;
 }
 function aiNoteSummary(n){
-  return { id:n.id, title:n.title||"Untitled", tags:extractTags(n.content), updated:n.updated||"" };
+  const s = { id:n.id, title:n.title||"Untitled", tags:extractTags(n.content), updated:n.updated||"" };
+  const created = noteDates(n.content).created;
+  if(created) s.created = created;
+  return s;
 }
 function aiExecTool(name, args){
   args = args || {};
@@ -1842,7 +2225,7 @@ function aiExecTool(name, args){
     case "create_note": {
       if(!settings.ai.allowEdit) return { error:"Editing is not enabled." };
       const content = args.content || "# Untitled\n";
-      const title = extractH1(content) || "Untitled";
+      const title = extractMainTitle(content) || "Untitled";
       const fresh = { id:uid(), title, content, updated: nowIso() };
       state.notes.push(fresh);
       saveState(); renderSidebar(); if(currentId===null) openNote(fresh.id);
@@ -1853,7 +2236,7 @@ function aiExecTool(name, args){
       const n = getNote(args.id);
       if(!n) return { error:"No note with id "+args.id };
       n.content = args.content;
-      n.title = extractH1(n.content) || n.title;
+      n.title = extractMainTitle(n.content) || n.title;
       n.updated = nowIso();
       saveState(); renderSidebar();
       if(currentId===n.id){ titleInput.value = n.title; editor.value = n.content; renderPreview(); }
@@ -1880,7 +2263,8 @@ const AI_SYSTEM_PROMPT =
   "read_note tools to look at the user's actual notes before answering questions about them — never guess at "+
   "their content. Help the user organize, summarize, tag, and clean up their notes. If note-editing tools "+
   "(create_note/update_note/delete_note) are available, only use them when the user clearly asks for a change; "+
-  "otherwise propose the change in words and ask first. Keep replies concise.";
+  "otherwise propose the change in words and ask first. Notes may begin with YAML frontmatter (--- fenced: tags, "+
+  "dates, other properties); tags listed there count as tags, and edits must preserve it. Keep replies concise.";
 
 async function aiFetch(url, opts){
   try{
@@ -2238,7 +2622,7 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "18:14 UTC";
+const BUILD_TIME = "18:28 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
