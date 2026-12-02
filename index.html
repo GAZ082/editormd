@@ -1721,8 +1721,8 @@ $("#ghCancel").addEventListener("click", ()=>{
   $("#ghCancel").disabled = true;
   setGhStatus("Cancelling after the current note…", false);
 });
+function startGhOp(){ ghCancelRequested = false; $("#ghCancel").disabled = false; }
 function setGhProgress(done, total){
-  if(done===0){ ghCancelRequested = false; $("#ghCancel").disabled = false; }
   $("#ghCancelRow").style.display = "";
   ghProgressWrap.classList.add("show");
   ghProgressBar.style.width = (total>0 ? Math.min(100,(done/total)*100) : 0) + "%";
@@ -1883,25 +1883,59 @@ function markSynced(n, path, sha, content, key){
 // GitHub path. Treat that as a rename: push the new file, then remove the
 // old one — but only after the user confirms, since removing a file is
 // exactly the kind of action this app is careful never to do silently.
-async function handleRenameIfNeeded(c, n, newPath, key, confirmEach){
+async function planRename(c, n, newPath, key){
   const oldPath = (n.ghRepoKey===key && n.ghPath && n.ghPath!==newPath) ? n.ghPath : null;
-  if(!oldPath) return true;
-  if(confirmEach){
-    const proceed = confirm(
-      `"${n.title}"'s main title changed, so its filename changes too:\n\n${oldPath}\n→ ${newPath}\n\n`+
-      `This renames the file on GitHub (removes the old one, adds the new one). Continue?`
-    );
-    if(!proceed) return false;
+  if(!oldPath) return { ok:true, remove:null };
+  const proceed = confirm(
+    `"${n.title}"'s main title changed, so its filename changes too:\n\n${oldPath}\n→ ${newPath}\n\n`+
+    `This renames the file on GitHub (removes the old one, adds the new one). Continue?`
+  );
+  if(!proceed) return { ok:false, remove:null };
+  let remove = null;
+  try{ if(await ghGetFile(c, oldPath)) remove = oldPath; }
+  catch(err){ console.warn("Could not look up old file during rename:", err); }
+  return { ok:true, remove };
+}
+
+// ---- Batched commits (Git Data API) --------------------------------------
+// One commit for any number of files: upload each file as a blob, build ONE
+// tree on top of the branch head (removals are entries with sha:null), create
+// ONE commit, move the branch to it. Nothing is visible on GitHub until that
+// last step, so a cancel or error before it leaves the repo untouched.
+async function ghApi(c, method, path, body){
+  const url = `https://api.github.com/repos/${c.owner}/${c.repo}/${path}`;
+  const res = await ghRequest(url, {
+    method, headers: Object.assign({"Content-Type":"application/json"}, ghHeaders(c.token)),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if(res.status<200 || res.status>=300){
+    const t = await res.text();
+    throw new Error(`GitHub error ${res.status} (${method} ${path.split("/").slice(0,2).join("/")}): ${t.slice(0,200)}`);
   }
+  return res.json();
+}
+async function ghCommitBatch(c, files, removals, message, shouldCancel, onProgress){
+  const br = await ghApi(c, "GET", "branches/"+encodeURIComponent(c.branch));
+  const headSha = br.commit.sha, baseTree = br.commit.commit.tree.sha;
+  const entries = []; let done = 0;
+  for(const f of files){
+    if(shouldCancel()) return null;
+    const blob = await ghApi(c, "POST", "git/blobs", { content:b64EncodeUtf8(f.content), encoding:"base64" });
+    f.sha = blob.sha;
+    entries.push({ path:f.path, mode:"100644", type:"blob", sha:blob.sha });
+    onProgress(++done);
+  }
+  for(const rp of removals) entries.push({ path:rp, mode:"100644", type:"blob", sha:null });
+  if(shouldCancel()) return null;
+  const tree = await ghApi(c, "POST", "git/trees", { base_tree:baseTree, tree:entries });
+  const commit = await ghApi(c, "POST", "git/commits", { message, tree:tree.sha, parents:[headSha] });
   try{
-    const oldFile = await ghGetFile(c, oldPath);
-    if(oldFile) await ghDeleteFile(c, oldPath, oldFile.sha, `Rename ${oldPath} -> ${newPath} via Lite MD`);
-  }catch(err){
-    // Non-fatal: the new file can still be written; just surface the cleanup failure.
-    console.warn("Could not remove old file during rename:", err);
-    setGhStatus(`Note: couldn't remove the old file at ${oldPath} (${err.message}).`, true);
+    await ghApi(c, "PATCH", "git/refs/heads/"+c.branch.split("/").map(encodeURIComponent).join("/"), { sha:commit.sha });
+  }catch(e){
+    if(/ 422 /.test(e.message)) throw new Error("The branch changed on GitHub while pushing — nothing was pushed. Pull, then try again.");
+    throw e;
   }
-  return true;
+  return commit.sha;
 }
 
 // Notes synced by an earlier version have no ghKeepPath flag yet. If such a
@@ -1942,12 +1976,18 @@ async function runPushOne(){
         }
       }
     }
-    if(!(await handleRenameIfNeeded(c, n, path, key, true))){
-      setGhStatus("Push cancelled.", false); return;
-    }
+    const rn = await planRename(c, n, path, key);
+    if(!rn.ok){ setGhStatus("Push cancelled.", false); return; }
     setGhStatus("Pushing…", false);
-    const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
-    markSynced(n, path, res.content.sha, n.content, key);
+    if(rn.remove){
+      // a rename is one commit: new file added + old file removed together
+      const f = { path, content:n.content };
+      await ghCommitBatch(c, [f], [rn.remove], "Rename "+rn.remove+" -> "+path, ()=>false, ()=>{});
+      markSynced(n, path, f.sha, n.content, key);
+    }else{
+      const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
+      markSynced(n, path, res.content.sha, n.content, key);
+    }
     n.updated = nowIso();
     saveState();
     setGhStatus("✓ Pushed \""+n.title+"\" to "+path, false);
@@ -1982,39 +2022,63 @@ async function runPushAll(){
     }
 
     migrateKeepPaths(c, key);
-    let count=0, skipped=0, unchanged=0;
+    startGhOp();
+    // Phase 1: work out what actually changed (no commits yet).
+    let skipped=0, unchanged=0, cancelled=false;
+    const changes=[], removals=[], claimed=new Set();
     const total = state.notes.length;
     setGhProgress(0, total);
-    let cancelled = false;
-    for(const n of state.notes){
+    for(let i=0; i<total; i++){
+      const n = state.notes[i];
       if(ghCancelRequested){ cancelled = true; break; }
-      setGhStatus(`Pushing… ${count+skipped+unchanged+1}/${total} (${n.title})`, false);
+      setGhStatus(`Checking… ${i+1}/${total} (${n.title})`, false);
       const path = noteFilePath(c, n);
+      const tick = ()=> setGhProgress(i+1, total);
       // Unchanged since the last sync (same repo, same path, same content):
       // nothing to push, so no request at all.
       if(n.ghSha && n.ghRepoKey===key && n.ghPath===path && n.ghSyncedHash===contentHash(n.content)){
-        unchanged++; setGhProgress(count+skipped+unchanged, total); continue;
+        unchanged++; tick(); continue;
       }
+      if(claimed.has(path)){ skipped++; tick(); continue; } // two notes, one filename
       const existing = await ghGetFile(c, path);
       // Remote already has exactly this content (e.g. first sync of a note that
-      // matches the repo): record the link instead of creating a no-op commit.
+      // matches the repo): record the link instead of committing a no-op.
       if(existing && b64DecodeUtf8(existing.content)===n.content && !(n.ghPath && n.ghPath!==path && n.ghRepoKey===key)){
         markSynced(n, path, existing.sha, n.content, key);
-        unchanged++; setGhProgress(count+skipped+unchanged, total); continue;
+        unchanged++; tick(); continue;
       }
       if(existing && n.ghSha && n.ghSha !== existing.sha){
         const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
-        if(!proceed){ skipped++; setGhProgress(count+skipped+unchanged, total); continue; }
+        if(!proceed){ skipped++; tick(); continue; }
       }
-      if(!(await handleRenameIfNeeded(c, n, path, key, true))){ skipped++; setGhProgress(count+skipped+unchanged, total); continue; }
-      const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
-      markSynced(n, path, res.content.sha, n.content, key);
-      count++;
-      setGhProgress(count+skipped+unchanged, total);
+      const rn = await planRename(c, n, path, key);
+      if(!rn.ok){ skipped++; tick(); continue; }
+      if(rn.remove && !removals.includes(rn.remove)) removals.push(rn.remove);
+      claimed.add(path);
+      changes.push({ n, path, content:n.content });
+      tick();
+    }
+    // Phase 2: ONE commit for every changed file.
+    let pushed = 0;
+    if(!cancelled && changes.length){
+      setGhStatus(`Uploading ${changes.length} changed note(s)…`, false);
+      setGhProgress(0, changes.length);
+      const msg = changes.length===1
+        ? "Update "+changes[0].n.title
+        : `Update ${changes.length} notes via Lite MD\n\n`+changes.map(f=>"- "+f.path).join("\n");
+      const sha = await ghCommitBatch(c, changes, removals, msg, ()=>ghCancelRequested,
+        done=>{ setGhProgress(done, changes.length); setGhStatus(`Uploading… ${done}/${changes.length}`, false); });
+      if(sha===null) cancelled = true;
+      else{
+        for(const f of changes) markSynced(f.n, f.path, f.sha, f.content, key);
+        pushed = changes.length;
+      }
     }
     saveState();
     clearGhProgress();
-    setGhStatus((cancelled ? "Cancelled. Pushed " : "✓ Pushed ")+count+" note(s)."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : ""), false);
+    setGhStatus(cancelled
+      ? "Cancelled. Nothing was pushed."
+      : "✓ Pushed "+pushed+" note(s)"+(pushed?" in 1 commit":"")+"."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : ""), false);
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
@@ -2052,6 +2116,7 @@ async function runPull(){
 
     let added=0, updated=0;
     setGhProgress(0, files.length);
+    startGhOp();
     let cancelled = false;
     for(let i=0; i<files.length; i++){
       if(ghCancelRequested){ cancelled = true; break; }
@@ -2674,9 +2739,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "19:22 UTC";
+const BUILD_TIME = "20:30 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "6220629";
+const BUILD_COMMIT = "72f56b8";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
