@@ -1727,7 +1727,9 @@ async function runAiTurn(userText){
         responseParts.push({ functionResponse:{ name: fc.name, response: { result } } });
       }
       renderAiChat();
-      history.push({ role:"function", parts: responseParts });
+      // The API rejects a "function" role for tool results — function
+      // responses travel back as a "user" turn instead.
+      history.push({ role:"user", parts: responseParts });
     }
     aiChat.push({ role:"err", text:"Stopped after several tool calls without a final answer — try rephrasing." });
     renderAiChat();
@@ -1953,7 +1955,7 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "17:37 UTC";
+const BUILD_TIME = "17:41 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
