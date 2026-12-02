@@ -174,6 +174,21 @@ a{color:var(--link)}
 .statusmsg.ok{display:block; background:color-mix(in srgb, var(--accent) 15%, transparent); color:var(--text)}
 .statusmsg.err{display:block; background:color-mix(in srgb, var(--danger) 15%, transparent); color:var(--danger)}
 
+/* AI assistant */
+#aiModal{width:560px; display:flex; flex-direction:column}
+#aiChatLog{
+  flex:1; min-height:180px; max-height:40vh; overflow-y:auto; margin-top:12px;
+  border:1px solid var(--border); border-radius:8px; padding:10px; background:var(--bg);
+  display:flex; flex-direction:column; gap:8px;
+}
+.chat-msg{max-width:88%; padding:7px 10px; border-radius:8px; font-size:13px; white-space:pre-wrap; word-break:break-word}
+.chat-msg.user{align-self:flex-end; background:var(--accent); color:var(--accent-text)}
+.chat-msg.ai{align-self:flex-start; background:var(--panel); border:1px solid var(--border)}
+.chat-msg.tool{align-self:flex-start; background:transparent; border:1px dashed var(--border); color:var(--text-dim); font-size:11px; font-style:italic}
+.chat-msg.err{align-self:flex-start; background:color-mix(in srgb, var(--danger) 15%, transparent); color:var(--danger)}
+#aiModal .row.sendrow{margin-top:10px}
+#aiModal .row.sendrow input{flex:1}
+
 /* Graph */
 #graphOverlay{position:fixed; inset:0; background:var(--bg); z-index:90; display:none; flex-direction:column}
 #graphOverlay.show{display:flex}
@@ -216,6 +231,9 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <symbol id="i-xmark" viewBox="0 0 24 24"><path d="M6.75827 17.2426L12.0009 12M17.2435 6.75736L12.0009 12M12.0009 12L6.75827 6.75736M12.0009 12L17.2435 17.2426" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M8.5 11.5L11.5 14.5L16.5 9.5 M5 18L3.13036 4.91253C3.05646 4.39524 3.39389 3.91247 3.90398 3.79912L11.5661 2.09641C11.8519 2.03291 12.1481 2.03291 12.4339 2.09641L20.096 3.79912C20.6061 3.91247 20.9435 4.39524 20.8696 4.91252L19 18C18.9293 18.495 18.5 21.5 12 21.5C5.5 21.5 5.07071 18.495 5 18Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 11V4.6C2 4.26863 2.26863 4 2.6 4H8.77805C8.92127 4 9.05977 4.05124 9.16852 4.14445L12.3315 6.85555C12.4402 6.94876 12.5787 7 12.722 7H21.4C21.7314 7 22 7.26863 22 7.6V11M2 11V19.4C2 19.7314 2.26863 20 2.6 20H21.4C21.7314 20 22 19.7314 22 19.4V11M2 11H22" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M8 10L12 10L16 10 M8 14L10 14L12 14 M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 13.8214 2.48697 15.5291 3.33782 17L2.5 21.5L7 20.6622C8.47087 21.513 10.1786 22 12 22Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M22 12L3 20L6.5625 12L3 4L22 12Z M6.5 12L22 12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-sparks" viewBox="0 0 24 24"><path d="M8 15C12.8747 15 15 12.949 15 8C15 12.949 17.1104 15 22 15C17.1104 15 15 17.1104 15 22C15 17.1104 12.8747 15 8 15Z M2 6.5C5.13376 6.5 6.5 5.18153 6.5 2C6.5 5.18153 7.85669 6.5 11 6.5C7.85669 6.5 6.5 7.85669 6.5 11C6.5 7.85669 5.13376 6.5 2 6.5Z" stroke="currentColor" stroke-linejoin="round"/></symbol>
 </defs>
 </svg>
 
@@ -245,6 +263,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
   <button id="btnGitHub"><svg class="ico"><use href="#i-github"/></svg> GitHub</button>
   <button id="btnQuickSync" title="Quick sync: pull then push everything"><svg class="ico"><use href="#i-refresh"/></svg> Sync</button>
   <button id="btnBackup" title="Export / Import JSON backup"><svg class="ico"><use href="#i-save"/></svg></button>
+  <button id="btnAI" title="AI notes assistant"><svg class="ico"><use href="#i-chat"/></svg></button>
 </div>
 
 <div id="main">
@@ -321,6 +340,30 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
   </div>
 </div>
 
+<!-- AI assistant modal -->
+<div class="overlay" id="aiOverlay">
+  <div class="modal" id="aiModal">
+    <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-sparks"/></svg> AI Notes Assistant</h2>
+    <p class="small">Chat with Gemini about your notes. It can list, search and read them for context; letting it create, edit or delete notes is opt-in below.</p>
+    <label>Gemini API key</label>
+    <input id="aiApiKey" type="password" placeholder="AIza…">
+    <div class="hint"><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free Gemini API key →</a> Free-tier models have no cost up to their daily quota — check <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener">current free models</a> if the one below stops working. Stored only in your browser's local storage.</div>
+    <label>Model</label>
+    <input id="aiModel" placeholder="gemini-3.5-flash-lite">
+    <div class="row" style="justify-content:space-between; align-items:center; margin-top:10px">
+      <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="aiAllowEdit" style="width:auto"> Allow it to create / edit / delete notes</label>
+      <button id="aiClearChat" class="icon" title="Clear chat"><svg class="ico"><use href="#i-trash"/></svg></button>
+    </div>
+    <div class="statusmsg" id="aiStatus"></div>
+    <div id="aiChatLog"></div>
+    <div class="row sendrow">
+      <input id="aiInput" placeholder="Ask about your notes…">
+      <button id="aiSend" class="primary"><svg class="ico"><use href="#i-send"/></svg></button>
+    </div>
+    <div class="row"><button id="aiClose"><svg class="ico"><use href="#i-xmark"/></svg> Close</button></div>
+  </div>
+</div>
+
 <!-- Graph overlay -->
 <div id="graphOverlay">
   <div id="graphBar">
@@ -372,12 +415,19 @@ function saveState(){
   }
 }
 function loadSettings(){
-  const defaults = { theme:"theme-light", tabSize:2, github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false } };
+  const defaults = {
+    theme:"theme-light", tabSize:2,
+    github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
+    gemini:{ apiKey:"", model:"gemini-3.5-flash-lite", allowEdit:false }
+  };
   try{
     const raw = localStorage.getItem(SETTINGS_KEY);
     if(raw){
       const parsed = JSON.parse(raw);
-      return Object.assign({}, defaults, parsed, { github: Object.assign({}, defaults.github, parsed.github) });
+      return Object.assign({}, defaults, parsed, {
+        github: Object.assign({}, defaults.github, parsed.github),
+        gemini: Object.assign({}, defaults.gemini, parsed.gemini)
+      });
     }
   }catch(e){}
   return defaults;
@@ -1473,6 +1523,235 @@ $("#btnQuickSync").addEventListener("click", async ()=>{
 });
 
 /* ---------------------------------------------------------------
+   AI notes assistant (Gemini API, tool-calling against local notes)
+
+   Uses the free-tier Gemini API with your own API key (stored locally,
+   same as the GitHub token) — this app has no backend, so it can't run
+   a real MCP server; instead the model gets a small set of note-related
+   tools (list/search/read, and optionally create/update/delete) that run
+   entirely in this browser against the notes already stored here.
+--------------------------------------------------------------- */
+const aiOverlay = $("#aiOverlay");
+const aiChatLog = $("#aiChatLog");
+let aiChat = []; // transient; not persisted — cleared on reload or "Clear chat"
+let aiBusy = false;
+
+function aiConf(){
+  const apiKey = $("#aiApiKey").value.trim();
+  const model = $("#aiModel").value.trim() || "gemini-3.5-flash-lite";
+  const allowEdit = $("#aiAllowEdit").checked;
+  settings.gemini = { apiKey, model, allowEdit };
+  saveSettings();
+  return { apiKey, model, allowEdit };
+}
+function openAiModal(){
+  $("#aiApiKey").value = settings.gemini.apiKey||"";
+  $("#aiModel").value = settings.gemini.model||"gemini-3.5-flash-lite";
+  $("#aiAllowEdit").checked = !!settings.gemini.allowEdit;
+  $("#aiStatus").className = "statusmsg";
+  aiOverlay.classList.add("show");
+  $("#aiInput").focus();
+}
+$("#btnAI").addEventListener("click", openAiModal);
+$("#aiClose").addEventListener("click", ()=> aiOverlay.classList.remove("show"));
+$("#aiClearChat").addEventListener("click", ()=>{ aiChat = []; renderAiChat(); });
+function setAiStatus(msg, isErr){
+  const el = $("#aiStatus");
+  el.className = "statusmsg " + (isErr?"err":"ok");
+  el.textContent = msg;
+}
+
+function renderAiChat(){
+  aiChatLog.innerHTML = "";
+  for(const m of aiChat){
+    if(m.role==="user" || m.role==="ai" || m.role==="err"){
+      const div = document.createElement("div");
+      div.className = "chat-msg " + (m.role==="user"?"user":m.role==="err"?"err":"ai");
+      div.textContent = m.text;
+      aiChatLog.appendChild(div);
+    } else if(m.role==="tool"){
+      const div = document.createElement("div");
+      div.className = "chat-msg tool";
+      div.textContent = m.text;
+      aiChatLog.appendChild(div);
+    }
+  }
+  aiChatLog.scrollTop = aiChatLog.scrollHeight;
+}
+
+// --- Tools the model can call, scoped to notes already in this browser ---
+function aiToolList(allowEdit){
+  const tools = [
+    { name:"list_notes", description:"List all notes (id, title, tags, last updated) without their full content.",
+      parameters:{ type:"object", properties:{} } },
+    { name:"search_notes", description:"Search note titles and content for a text query; returns matching notes with a short snippet.",
+      parameters:{ type:"object", properties:{ query:{ type:"string", description:"Text to search for" } }, required:["query"] } },
+    { name:"read_note", description:"Read a single note's full Markdown content by id.",
+      parameters:{ type:"object", properties:{ id:{ type:"string" } }, required:["id"] } }
+  ];
+  if(allowEdit){
+    tools.push(
+      { name:"create_note", description:"Create a new note. The content's first '# Heading' becomes its title.",
+        parameters:{ type:"object", properties:{ content:{ type:"string", description:"Full Markdown content, starting with a '# Title' heading" } }, required:["content"] } },
+      { name:"update_note", description:"Replace a note's full Markdown content by id.",
+        parameters:{ type:"object", properties:{ id:{ type:"string" }, content:{ type:"string" } }, required:["id","content"] } },
+      { name:"delete_note", description:"Permanently delete a note by id. Asks the user to confirm before actually deleting.",
+        parameters:{ type:"object", properties:{ id:{ type:"string" } }, required:["id"] } }
+    );
+  }
+  return tools;
+}
+function aiNoteSummary(n){
+  return { id:n.id, title:n.title||"Untitled", tags:extractTags(n.content), updated:n.updated||"" };
+}
+function aiExecTool(name, args){
+  args = args || {};
+  switch(name){
+    case "list_notes":
+      return state.notes.map(aiNoteSummary);
+    case "search_notes": {
+      const q = (args.query||"").toLowerCase();
+      if(!q) return { error:"query is required" };
+      return state.notes
+        .filter(n => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q))
+        .slice(0,20)
+        .map(n => Object.assign(aiNoteSummary(n), { snippet: n.content.replace(/\s+/g," ").trim().slice(0,160) }));
+    }
+    case "read_note": {
+      const n = getNote(args.id);
+      if(!n) return { error:"No note with id "+args.id };
+      return { id:n.id, title:n.title, content:n.content, updated:n.updated };
+    }
+    case "create_note": {
+      if(!settings.gemini.allowEdit) return { error:"Editing is not enabled." };
+      const content = args.content || "# Untitled\n";
+      const title = extractH1(content) || "Untitled";
+      const fresh = { id:uid(), title, content, updated: nowIso() };
+      state.notes.push(fresh);
+      saveState(); renderSidebar(); if(currentId===null) openNote(fresh.id);
+      return { id:fresh.id, title:fresh.title };
+    }
+    case "update_note": {
+      if(!settings.gemini.allowEdit) return { error:"Editing is not enabled." };
+      const n = getNote(args.id);
+      if(!n) return { error:"No note with id "+args.id };
+      n.content = args.content;
+      n.title = extractH1(n.content) || n.title;
+      n.updated = nowIso();
+      saveState(); renderSidebar();
+      if(currentId===n.id){ titleInput.value = n.title; editor.value = n.content; renderPreview(); }
+      return { id:n.id, title:n.title };
+    }
+    case "delete_note": {
+      if(!settings.gemini.allowEdit) return { error:"Editing is not enabled." };
+      const n = getNote(args.id);
+      if(!n) return { error:"No note with id "+args.id };
+      const proceed = confirm(`The AI assistant wants to delete "${n.title}". Allow this?`);
+      if(!proceed) return { error:"User declined the deletion." };
+      state.notes = state.notes.filter(x=>x.id!==n.id);
+      saveState(); renderSidebar();
+      if(currentId===n.id){ currentId = state.notes[0]? state.notes[0].id : null; openNote(currentId); }
+      return { deleted:n.id };
+    }
+    default:
+      return { error:"Unknown tool "+name };
+  }
+}
+
+const AI_SYSTEM_PROMPT =
+  "You are an assistant embedded in Lite MD, a personal Markdown notes app. Use the list_notes/search_notes/"+
+  "read_note tools to look at the user's actual notes before answering questions about them — never guess at "+
+  "their content. Help the user organize, summarize, tag, and clean up their notes. If note-editing tools "+
+  "(create_note/update_note/delete_note) are available, only use them when the user clearly asks for a change; "+
+  "otherwise propose the change in words and ask first. Keep replies concise.";
+
+async function aiRequest(c, contents){
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(c.model)}:generateContent?key=${encodeURIComponent(c.apiKey)}`;
+  const body = {
+    contents,
+    systemInstruction: { parts:[{ text: AI_SYSTEM_PROMPT }] },
+    tools: [{ functionDeclarations: aiToolList(c.allowEdit) }]
+  };
+  let res;
+  try{
+    res = await fetch(url, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
+  }catch(networkErr){
+    throw new Error(
+      "Network request was blocked. If you're viewing this inside a Claude.ai artifact preview, outbound "+
+      "requests are sandboxed — download this page as an .html file and open it directly in your browser to use the AI assistant."
+    );
+  }
+  if(res.status!==200){
+    const t = await res.text();
+    throw new Error("Gemini API error "+res.status+": "+t.slice(0,300));
+  }
+  return res.json();
+}
+
+async function runAiTurn(userText){
+  const c = aiConf();
+  if(!c.apiKey){ setAiStatus("A Gemini API key is required.", true); return; }
+
+  aiChat.push({ role:"user", text:userText });
+  renderAiChat();
+
+  const history = [];
+  for(const m of aiChat){
+    if(m.role==="user") history.push({ role:"user", parts:[{ text:m.text }] });
+    else if(m.role==="ai") history.push({ role:"model", parts:[{ text:m.text }] });
+    // tool/err entries are UI-only scaffolding, not replayed into the model's history
+  }
+
+  aiBusy = true; setAiStatus("Thinking…", false);
+  try{
+    let turns = 0;
+    while(turns++ < 8){
+      const data = await aiRequest(c, history);
+      const candidate = data.candidates && data.candidates[0];
+      const parts = candidate && candidate.content && candidate.content.parts || [];
+      const calls = parts.filter(p=>p.functionCall).map(p=>p.functionCall);
+
+      if(!calls.length){
+        const text = parts.map(p=>p.text||"").join("").trim() || "(no response)";
+        aiChat.push({ role:"ai", text });
+        renderAiChat();
+        setAiStatus("", false); $("#aiStatus").className = "statusmsg";
+        return;
+      }
+
+      history.push({ role:"model", parts: calls.map(fc=>({ functionCall: fc })) });
+      const responseParts = [];
+      for(const fc of calls){
+        aiChat.push({ role:"tool", text:"→ "+fc.name+"("+JSON.stringify(fc.args||{}).slice(0,120)+")" });
+        const result = aiExecTool(fc.name, fc.args);
+        responseParts.push({ functionResponse:{ name: fc.name, response: { result } } });
+      }
+      renderAiChat();
+      history.push({ role:"function", parts: responseParts });
+    }
+    aiChat.push({ role:"err", text:"Stopped after several tool calls without a final answer — try rephrasing." });
+    renderAiChat();
+  }catch(e){
+    setAiStatus(e.message, true);
+    aiChat.push({ role:"err", text:e.message });
+    renderAiChat();
+  }finally{
+    aiBusy = false;
+  }
+}
+
+$("#aiSend").addEventListener("click", ()=>{
+  const input = $("#aiInput");
+  const text = input.value.trim();
+  if(!text || aiBusy) return;
+  input.value = "";
+  runAiTurn(text);
+});
+$("#aiInput").addEventListener("keydown", (e)=>{
+  if(e.key==="Enter" && !e.shiftKey){ e.preventDefault(); $("#aiSend").click(); }
+});
+
+/* ---------------------------------------------------------------
    Graph view (lightweight force-directed layout, canvas)
 --------------------------------------------------------------- */
 const graphOverlay = $("#graphOverlay");
@@ -1664,7 +1943,7 @@ const origStep = stepPhysics;
 document.addEventListener("keydown", (e)=>{
   if((e.ctrlKey||e.metaKey) && e.key==="s"){ e.preventDefault(); debounceSave(); }
   if((e.ctrlKey||e.metaKey) && e.key==="k"){ e.preventDefault(); searchBox.focus(); }
-  if(e.key==="Escape"){ if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); }
+  if(e.key==="Escape"){ if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); aiOverlay.classList.remove("show"); }
 });
 
 /* ---------------------------------------------------------------
@@ -1674,7 +1953,7 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "17:28 UTC";
+const BUILD_TIME = "17:37 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
