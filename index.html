@@ -100,6 +100,8 @@ a{color:var(--link)}
 .note-item.active{background:var(--panel); border-left:3px solid var(--accent); padding-left:9px}
 .note-item .t{font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .note-item .s{color:var(--text-dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.note-item .f{color:var(--accent); font-size:11px; display:flex; align-items:center; gap:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin:2px 0}
+.note-item .f svg.ico{width:12px; height:12px}
 #sidebarFoot{padding:8px; border-top:1px solid var(--border); display:flex; gap:6px}
 
 #tagBar{display:none; flex-wrap:wrap; gap:5px; padding:8px; border-bottom:1px solid var(--border)}
@@ -213,6 +215,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <symbol id="i-upload" viewBox="0 0 24 24"><path d="M6 20L18 20 M12 16V4M12 4L15.5 7.5M12 4L8.5 7.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-xmark" viewBox="0 0 24 24"><path d="M6.75827 17.2426L12.0009 12M17.2435 6.75736L12.0009 12M12.0009 12L6.75827 6.75736M12.0009 12L17.2435 17.2426" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-shield-check" viewBox="0 0 24 24"><path d="M8.5 11.5L11.5 14.5L16.5 9.5 M5 18L3.13036 4.91253C3.05646 4.39524 3.39389 3.91247 3.90398 3.79912L11.5661 2.09641C11.8519 2.03291 12.1481 2.03291 12.4339 2.09641L20.096 3.79912C20.6061 3.91247 20.9435 4.39524 20.8696 4.91252L19 18C18.9293 18.495 18.5 21.5 12 21.5C5.5 21.5 5.07071 18.495 5 18Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 11V4.6C2 4.26863 2.26863 4 2.6 4H8.77805C8.92127 4 9.05977 4.05124 9.16852 4.14445L12.3315 6.85555C12.4402 6.94876 12.5787 7 12.722 7H21.4C21.7314 7 22 7.26863 22 7.6V11M2 11V19.4C2 19.7314 2.26863 20 2.6 20H21.4C21.7314 20 22 19.7314 22 19.4V11M2 11H22" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </defs>
 </svg>
 
@@ -287,8 +290,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     <input id="ghBranch" placeholder="main" value="main">
     <label>Folder path (optional)</label>
     <input id="ghPath" placeholder="notes">
-    <div class="row" style="justify-content:space-between">
-      <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="ghRemember" style="width:auto"> Remember token</label>
+    <div class="row" style="justify-content:flex-end">
       <span class="small" id="ghConnStatus"></span>
     </div>
     <div class="statusmsg" id="ghStatus"></div>
@@ -692,6 +694,17 @@ const editWrap = $("#editWrap");
 /* ---------------------------------------------------------------
    Rendering sidebar + preview
 --------------------------------------------------------------- */
+// The subfolder (if any) a note lives in on GitHub, beyond the configured
+// root sync path — e.g. root "notes" + file "notes/project/todo.md" shows
+// "project". Returns "" for notes at the root, or never synced at all.
+function noteSubfolder(n){
+  if(!n.ghPath) return "";
+  const dir = n.ghPath.includes("/") ? n.ghPath.slice(0, n.ghPath.lastIndexOf("/")) : "";
+  const root = (settings.github && settings.github.path) || "";
+  let rel = dir;
+  if(root && (dir===root || dir.startsWith(root+"/"))) rel = dir.slice(root.length).replace(/^\//,"");
+  return rel;
+}
 function renderSidebar(filter){
   const raw = (filter||"").trim();
   const isTagQuery = raw.startsWith("#");
@@ -712,7 +725,9 @@ function renderSidebar(filter){
     const div = document.createElement("div");
     div.className = "note-item"+(n.id===currentId?" active":"");
     const snippet = n.content.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
-    div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div><div class="s">${escapeHtml(snippet)}</div>`;
+    const folder = noteSubfolder(n);
+    const folderHtml = folder ? `<div class="f"><svg class="ico"><use href="#i-folder"/></svg> ${escapeHtml(folder)}</div>` : "";
+    div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div>${folderHtml}<div class="s">${escapeHtml(snippet)}</div>`;
     div.addEventListener("click", ()=> openNote(n.id));
     noteListEl.appendChild(div);
   });
@@ -1116,8 +1131,7 @@ function openGhModal(){
   $("#ghRepo").value = settings.github.repo||"";
   $("#ghBranch").value = settings.github.branch||"main";
   $("#ghPath").value = settings.github.path||"notes";
-  $("#ghToken").value = settings.github.remember ? (settings.github.token||"") : "";
-  $("#ghRemember").checked = !!settings.github.remember;
+  $("#ghToken").value = settings.github.token||"";
   $("#ghConnStatus").textContent = settings.github.owner && settings.github.repo ? `${settings.github.owner}/${settings.github.repo}@${settings.github.branch}` : "Not configured";
   ghStatus.className = "statusmsg";
   ghOverlay.classList.add("show");
@@ -1131,8 +1145,7 @@ function ghConf(){
   const branch = $("#ghBranch").value.trim() || "main";
   const path = $("#ghPath").value.trim().replace(/^\/|\/$/g,"");
   const token = $("#ghToken").value.trim();
-  const remember = $("#ghRemember").checked;
-  settings.github = { owner, repo, branch, path, token: remember?token:"", remember };
+  settings.github = { owner, repo, branch, path, token };
   saveSettings();
   return { owner, repo, branch, path, token };
 }
@@ -1220,12 +1233,29 @@ async function ghDeleteFile(c, filePath, sha, message){
   }
   return res.json();
 }
-async function ghListDir(c){
-  const url = `https://api.github.com/repos/${c.owner}/${c.repo}/contents/${encodeURIComponent(c.path)}?ref=${encodeURIComponent(c.branch)}`;
-  const res = await ghRequest(url, { headers: ghHeaders(c.token) });
-  if(res.status===404) return [];
-  if(res.status!==200) throw new Error("GitHub error "+res.status+" listing "+c.path);
-  return res.json();
+// Recursively lists every .md file under c.path, including subfolders, in one
+// request via the Git Trees API (the plain Contents API only lists one
+// directory level, which is why nested notes used to be invisible to Pull).
+async function ghListDirRecursive(c){
+  const refUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/branches/${encodeURIComponent(c.branch)}`;
+  const refRes = await ghRequest(refUrl, { headers: ghHeaders(c.token) });
+  if(refRes.status===404) throw new Error("Branch "+c.branch+" not found.");
+  if(refRes.status!==200) throw new Error("GitHub error "+refRes.status+" reading branch "+c.branch);
+  const branchData = await refRes.json();
+  const treeSha = branchData.commit.commit.tree.sha;
+
+  const treeUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/git/trees/${treeSha}?recursive=1`;
+  const treeRes = await ghRequest(treeUrl, { headers: ghHeaders(c.token) });
+  if(treeRes.status!==200) throw new Error("GitHub error "+treeRes.status+" listing repo tree");
+  const treeData = await treeRes.json();
+  if(treeData.truncated){
+    setGhStatus("Warning: this repo's file tree is very large — some deeply nested files may not have been found.", true);
+  }
+
+  const prefix = c.path ? c.path+"/" : "";
+  return treeData.tree
+    .filter(item => item.type==="blob" && item.path.endsWith(".md") && item.path.startsWith(prefix))
+    .map(item => ({ path: item.path, name: item.path.slice(item.path.lastIndexOf("/")+1), sha: item.sha }));
 }
 
 function extractH1(content){
@@ -1243,7 +1273,15 @@ function noteFilePath(c, n){
   // the title field when there isn't one) — no random id suffix. If the
   // title changes, this naturally computes a different path; the push logic
   // below detects that and treats it as a rename rather than an orphan file.
-  return (c.path? c.path+"/" : "") + slugify(noteBaseName(n)) + ".md";
+  //
+  // A note that was pulled from (or already pushed into) a subfolder keeps
+  // living in that subfolder when its title changes — only the filename part
+  // is recomputed. Only a brand-new, never-synced note defaults to the
+  // configured root path (c.path).
+  const dir = (n.ghRepoKey===repoKey(c) && n.ghPath && n.ghPath.includes("/"))
+    ? n.ghPath.slice(0, n.ghPath.lastIndexOf("/"))
+    : c.path;
+  return (dir? dir+"/" : "") + slugify(noteBaseName(n)) + ".md";
 }
 
 /* ---------------------------------------------------------------
@@ -1338,8 +1376,7 @@ async function runPushAll(){
     // bring those existing notes INTO this browser, they want Pull, not Push.
     const neverSyncedHere = !state.notes.some(n=>n.ghRepoKey===key);
     if(neverSyncedHere){
-      const remoteItems = await ghListDir(c);
-      const remoteFiles = remoteItems.filter(f=>f.type==="file" && f.name.endsWith(".md"));
+      const remoteFiles = await ghListDirRecursive(c);
       if(remoteFiles.length){
         const proceed = confirm(
           `This browser hasn't synced with ${c.owner}/${c.repo} (${c.branch}) before, and that repo already `+
@@ -1379,8 +1416,7 @@ async function runPull(){
   const key = repoKey(c);
   setGhStatus("Checking…", false);
   try{
-    const items = await ghListDir(c);
-    const files = items.filter(f=> f.type==="file" && f.name.endsWith(".md"));
+    const files = await ghListDirRecursive(c);
     if(!files.length){ setGhStatus("Nothing to pull — no .md files found at that path.", false); return; }
 
     // Guard local edits that haven't been pushed yet: if a note's content has
@@ -1637,8 +1673,8 @@ document.addEventListener("keydown", (e)=>{
 openNote(currentId);
 renderSidebar();
 
-const BUILD_DATE = "2026-11-30";
-const BUILD_TIME = "16:47 UTC";
+const BUILD_DATE = "2026-12-02";
+const BUILD_TIME = "17:28 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
