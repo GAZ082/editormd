@@ -104,6 +104,18 @@ a{color:var(--link)}
 .note-item .f svg.ico{width:12px; height:12px}
 #sidebarFoot{padding:8px; border-top:1px solid var(--border); display:flex; gap:6px}
 
+/* Folder tree in the sidebar */
+.tree-folder-header{
+  display:flex; align-items:center; gap:5px; padding:6px 10px; cursor:pointer;
+  font-size:12px; font-weight:600; color:var(--text-dim); user-select:none;
+}
+.tree-folder-header:hover{background:var(--panel)}
+.tree-folder-header .chev{width:11px; height:11px; flex-shrink:0; transition:transform .12s ease}
+.tree-folder-header .chev.open{transform:rotate(90deg)}
+.tree-folder-header svg.ico:not(.chev){width:13px; height:13px}
+.tree-folder-header .name{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.tree-children{margin-left:12px; padding-left:8px; border-left:1px solid var(--border)}
+
 #tagBar{display:none; flex-wrap:wrap; gap:5px; padding:8px; border-bottom:1px solid var(--border)}
 .tag-chip{
   font-size:11px; padding:2px 8px; border-radius:10px; border:1px solid var(--border);
@@ -237,6 +249,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <symbol id="i-chat" viewBox="0 0 24 24"><path d="M8 10L12 10L16 10 M8 14L10 14L12 14 M12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 13.8214 2.48697 15.5291 3.33782 17L2.5 21.5L7 20.6622C8.47087 21.513 10.1786 22 12 22Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 12L3 20L6.5625 12L3 4L22 12Z M6.5 12L22 12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 <symbol id="i-sparks" viewBox="0 0 24 24"><path d="M8 15C12.8747 15 15 12.949 15 8C15 12.949 17.1104 15 22 15C17.1104 15 15 17.1104 15 22C15 17.1104 12.8747 15 8 15Z M2 6.5C5.13376 6.5 6.5 5.18153 6.5 2C6.5 5.18153 7.85669 6.5 11 6.5C7.85669 6.5 6.5 7.85669 6.5 11C6.5 7.85669 5.13376 6.5 2 6.5Z" stroke="currentColor" stroke-linejoin="round"/></symbol>
+<symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6L15 12L9 18" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </defs>
 </svg>
 
@@ -420,7 +433,7 @@ function saveState(){
 }
 function loadSettings(){
   const defaults = {
-    theme:"theme-light", tabSize:2,
+    theme:"theme-light", tabSize:2, collapsedFolders:[],
     github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
     gemini:{ apiKey:"", model:"gemini-3.5-flash-lite", allowEdit:false }
   };
@@ -759,33 +772,100 @@ function noteSubfolder(n){
   if(root && (dir===root || dir.startsWith(root+"/"))) rel = dir.slice(root.length).replace(/^\//,"");
   return rel;
 }
+// Folders the user has collapsed in the sidebar tree, keyed by their full
+// relative path (e.g. "project/deep"). Persisted so the tree stays the way
+// they left it across reloads.
+let collapsedFolders = new Set(settings.collapsedFolders||[]);
+function toggleFolder(path){
+  if(collapsedFolders.has(path)) collapsedFolders.delete(path);
+  else collapsedFolders.add(path);
+  settings.collapsedFolders = [...collapsedFolders];
+  saveSettings();
+  renderSidebar(searchBox.value);
+}
+
+function buildNoteItemEl(n, showFolderBadge){
+  const div = document.createElement("div");
+  div.className = "note-item"+(n.id===currentId?" active":"");
+  const snippet = n.content.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
+  const folder = showFolderBadge ? noteSubfolder(n) : "";
+  const folderHtml = folder ? `<div class="f"><svg class="ico"><use href="#i-folder"/></svg> ${escapeHtml(folder)}</div>` : "";
+  div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div>${folderHtml}<div class="s">${escapeHtml(snippet)}</div>`;
+  div.addEventListener("click", ()=> openNote(n.id));
+  return div;
+}
+
+// Groups notes into a tree by their GitHub subfolder (noteSubfolder), e.g.
+// "project/deep" becomes root.folders.project.folders.deep.notes. Notes with
+// no subfolder (local-only, or synced at the configured root) sit directly
+// under root.notes.
+function buildNoteTree(notes){
+  const root = { folders:{}, notes:[] };
+  for(const n of notes){
+    const rel = noteSubfolder(n);
+    if(!rel){ root.notes.push(n); continue; }
+    let cur = root;
+    for(const part of rel.split("/")){
+      if(!cur.folders[part]) cur.folders[part] = { folders:{}, notes:[] };
+      cur = cur.folders[part];
+    }
+    cur.notes.push(n);
+  }
+  return root;
+}
+function renderTreeNode(container, node, path){
+  const folderNames = Object.keys(node.folders).sort((a,b)=>a.localeCompare(b));
+  for(const name of folderNames){
+    const childPath = path ? path+"/"+name : name;
+    const collapsed = collapsedFolders.has(childPath);
+    const header = document.createElement("div");
+    header.className = "tree-folder-header";
+    header.innerHTML =
+      `<svg class="ico chev${collapsed?"":" open"}"><use href="#i-chevron"/></svg>`+
+      `<svg class="ico"><use href="#i-folder"/></svg>`+
+      `<span class="name">${escapeHtml(name)}</span>`;
+    header.addEventListener("click", ()=> toggleFolder(childPath));
+    container.appendChild(header);
+    if(!collapsed){
+      const childWrap = document.createElement("div");
+      childWrap.className = "tree-children";
+      renderTreeNode(childWrap, node.folders[name], childPath);
+      container.appendChild(childWrap);
+    }
+  }
+  const sortedNotes = [...node.notes].sort((a,b)=> (b.updated||"").localeCompare(a.updated||""));
+  sortedNotes.forEach(n=> container.appendChild(buildNoteItemEl(n, false)));
+}
+
 function renderSidebar(filter){
   const raw = (filter||"").trim();
   const isTagQuery = raw.startsWith("#");
   const tagQuery = isTagQuery ? raw.slice(1).trim().toLowerCase() : null;
   const q = raw.toLowerCase();
-  const sorted = [...state.notes].sort((a,b)=> (b.updated||"").localeCompare(a.updated||""));
   noteListEl.innerHTML = "";
-  let shown = 0;
-  sorted.forEach(n=>{
+
+  const matches = (n) => {
     if(isTagQuery){
       const tags = extractTags(n.content).map(t=>t.toLowerCase());
-      const matches = tagQuery==="" ? tags.length>0 : tags.some(t=>t.startsWith(tagQuery));
-      if(!matches) return;
-    } else if(q && !(n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q))){
-      return;
+      return tagQuery==="" ? tags.length>0 : tags.some(t=>t.startsWith(tagQuery));
     }
-    shown++;
-    const div = document.createElement("div");
-    div.className = "note-item"+(n.id===currentId?" active":"");
-    const snippet = n.content.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
-    const folder = noteSubfolder(n);
-    const folderHtml = folder ? `<div class="f"><svg class="ico"><use href="#i-folder"/></svg> ${escapeHtml(folder)}</div>` : "";
-    div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div>${folderHtml}<div class="s">${escapeHtml(snippet)}</div>`;
-    div.addEventListener("click", ()=> openNote(n.id));
-    noteListEl.appendChild(div);
-  });
-  noteCount.textContent = shown + " note" + (shown===1?"":"s");
+    if(q) return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
+    return true;
+  };
+  const filtered = state.notes.filter(matches);
+
+  if(raw){
+    // Searching/filtering: a flat, most-recent-first list is easier to scan
+    // than a tree, with a folder badge so matches from subfolders are still
+    // placed in context.
+    const sorted = [...filtered].sort((a,b)=> (b.updated||"").localeCompare(a.updated||""));
+    sorted.forEach(n=> noteListEl.appendChild(buildNoteItemEl(n, true)));
+  } else {
+    // Browsing: group notes into their GitHub folder structure.
+    renderTreeNode(noteListEl, buildNoteTree(filtered), "");
+  }
+
+  noteCount.textContent = filtered.length + " note" + (filtered.length===1?"":"s");
   renderTagBar();
 }
 
@@ -1731,7 +1811,8 @@ async function runAiTurn(userText){
     while(turns++ < 8){
       const data = await aiRequest(c, history);
       const candidate = data.candidates && data.candidates[0];
-      const parts = candidate && candidate.content && candidate.content.parts || [];
+      const content = candidate && candidate.content;
+      const parts = (content && content.parts) || [];
       const calls = parts.filter(p=>p.functionCall).map(p=>p.functionCall);
 
       if(!calls.length){
@@ -1742,7 +1823,10 @@ async function runAiTurn(userText){
         return;
       }
 
-      history.push({ role:"model", parts: calls.map(fc=>({ functionCall: fc })) });
+      // Echo the model's turn back verbatim (not just the functionCall fields we
+      // need) — newer models attach a thought_signature to each part that the
+      // API requires to be replayed unchanged, or it errors on the next call.
+      history.push({ role: content.role || "model", parts: content.parts });
       const responseParts = [];
       for(const fc of calls){
         aiChat.push({ role:"tool", text:"→ "+fc.name+"("+JSON.stringify(fc.args||{}).slice(0,120)+")" });
@@ -1978,7 +2062,7 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "17:47 UTC";
+const BUILD_TIME = "17:54 UTC";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME;
 
 })();
