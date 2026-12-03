@@ -421,6 +421,11 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     <button id="graphClose"><svg class="ico"><use href="#i-xmark"/></svg> Close</button>
     <span class="small">Drag nodes · Click to open a note · Scroll to zoom</span>
     <div class="spacer"></div>
+    <label id="graphSepLabel" title="How far apart separate clusters of linked notes are pushed" style="display:flex;align-items:center;gap:6px;margin:0;white-space:nowrap">
+      Cluster separation
+      <input type="range" id="graphSep" min="0" max="100" step="1" style="width:150px;padding:0">
+      <span id="graphSepVal" class="small" style="min-width:2.2em;text-align:right"></span>
+    </label>
     <button id="graphReset"><svg class="ico"><use href="#i-refresh-double"/></svg> Reset layout</button>
   </div>
   <div id="graphCanvasWrap">
@@ -467,7 +472,7 @@ function saveState(){
 }
 function loadSettings(){
   const defaults = {
-    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false, ghTrees:{},
+    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false, ghTrees:{}, graphSeparation:25,
     github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
     ai:{
       provider:"google", allowEdit:false,
@@ -2617,6 +2622,14 @@ function buildGraph(){
       if(target && target.id!==n.id) graphEdges.push({ a:n.id, b:target.id });
     });
   });
+  // Cluster = connected component of the link graph (an unlinked note is a
+  // cluster of one). Union-find, so the separation slider can push whole
+  // clusters apart from each other without tearing a cluster itself apart.
+  const parent = {};
+  graphNodes.forEach(n=>{ parent[n.id] = n.id; });
+  const find = id => { while(parent[id]!==id){ parent[id]=parent[parent[id]]; id=parent[id]; } return id; };
+  graphEdges.forEach(e=>{ parent[find(e.a)] = find(e.b); });
+  graphNodes.forEach(n=>{ n.c = find(n.id); });
 }
 function resizeCanvas(){
   const wrap = $("#graphCanvasWrap");
@@ -2627,6 +2640,9 @@ function degree(id){ return graphEdges.filter(e=>e.a===id||e.b===id).length; }
 
 function stepPhysics(){
   const REPULSE = 2600, SPRING=0.02, SPRINGLEN=140, CENTER=0.002, DAMP=0.86;
+  // Extra repulsion between nodes of DIFFERENT clusters, driven by the slider
+  // (0 = stock layout, 100 = ~13x stronger cluster-to-cluster push).
+  const crossMul = 1 + (settings.graphSeparation/100)*12;
   for(let i=0;i<graphNodes.length;i++){
     const n = graphNodes[i];
     let fx=0, fy=0;
@@ -2635,7 +2651,7 @@ function stepPhysics(){
       const o = graphNodes[j];
       let dx = n.x-o.x, dy = n.y-o.y;
       let d2 = dx*dx+dy*dy; if(d2<1) d2=1;
-      const f = REPULSE/d2;
+      const f = (n.c===o.c ? REPULSE : REPULSE*crossMul)/d2;
       const d = Math.sqrt(d2);
       fx += f*dx/d; fy += f*dy/d;
     }
@@ -2778,6 +2794,13 @@ document.addEventListener("visibilitychange", ()=>{
 $("#btnGraph").addEventListener("click", openGraph);
 $("#graphClose").addEventListener("click", closeGraph);
 $("#graphReset").addEventListener("click", buildGraph);
+const graphSep = $("#graphSep");
+function showGraphSep(){ $("#graphSepVal").textContent = settings.graphSeparation; }
+graphSep.value = settings.graphSeparation; showGraphSep();
+graphSep.addEventListener("input", ()=>{
+  settings.graphSeparation = Number(graphSep.value);
+  showGraphSep(); saveSettings(); // physics runs continuously, so it takes effect live
+});
 window.addEventListener("resize", ()=>{ if(graphOverlay.classList.contains("show")) resizeCanvas(); });
 
 /* auto-stop graph physics once it settles, to stay low-resource */
@@ -2800,9 +2823,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "12:23 UTC";
+const BUILD_TIME = "12:35 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "4a49e10";
+const BUILD_COMMIT = "26dba3d";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
