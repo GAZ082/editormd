@@ -234,6 +234,7 @@ a{color:var(--link)}
 /* Graph */
 #graphOverlay{position:fixed; inset:0; background:var(--bg); z-index:90; display:none; flex-direction:column}
 #graphOverlay.show{display:flex}
+button:disabled{opacity:.4; cursor:not-allowed}
 #graphBar{padding:8px 12px; display:flex; gap:8px; align-items:center; border-bottom:1px solid var(--border); background:var(--bg-alt)}
 #graphCanvasWrap{flex:1; position:relative}
 canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
@@ -283,6 +284,10 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <div id="topbar">
   <button id="toggleSidebar" class="icon" title="Toggle sidebar"><svg class="ico"><use href="#i-sidebar"/></svg></button>
   <div class="brand"><svg class="ico"><use href="#i-journal"/></svg> Lite MD</div>
+  <select id="bookSelect" title="Notebook" style="max-width:160px"></select>
+  <button id="btnBookNew" class="icon" title="New notebook (starts empty, linked to its own repo)"><svg class="ico"><use href="#i-plus"/></svg></button>
+  <button id="btnBookRename" class="icon" title="Rename this notebook"><svg class="ico"><use href="#i-pencil"/></svg></button>
+  <button id="btnBookDelete" class="icon" title="Delete this notebook (local only — the repo is not touched)"><svg class="ico"><use href="#i-trash"/></svg></button>
   <button id="btnNew" class="primary"><svg class="ico"><use href="#i-plus"/></svg> New</button>
   <button id="btnViewSplit" title="Split view"><svg class="ico"><use href="#i-columns"/></svg></button>
   <button id="btnViewEdit" title="Editor only"><svg class="ico"><use href="#i-pencil"/></svg></button>
@@ -335,6 +340,31 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 </div>
 
 <div id="linkAuto"></div>
+
+<!-- New notebook modal -->
+<div class="overlay" id="bookOverlay">
+  <div class="modal">
+    <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-journal"/></svg> New notebook</h2>
+    <p class="small">Starts empty, with its own notes and its own GitHub repo. Your other notebooks are not affected. You can leave the repo blank and link it later with the GitHub button.</p>
+    <label>Notebook name</label>
+    <input id="bookName" placeholder="e.g. Work notes">
+    <label>GitHub owner</label>
+    <input id="bookOwner" placeholder="your-username">
+    <label>Repository</label>
+    <input id="bookRepo" placeholder="my-other-notes">
+    <div class="row">
+      <div style="flex:1"><label>Branch</label><input id="bookBranch" value="main"></div>
+      <div style="flex:1"><label>Folder</label><input id="bookPath" value="notes"></div>
+    </div>
+    <label>Personal Access Token</label>
+    <input id="bookToken" type="password" placeholder="ghp_… (prefilled from the current notebook)">
+    <div class="statusmsg" id="bookStatus"></div>
+    <div class="row">
+      <button id="bookCreate" class="primary">Create notebook</button>
+      <button id="bookCancel">Cancel</button>
+    </div>
+  </div>
+</div>
 
 <!-- GitHub modal -->
 <div class="overlay" id="ghOverlay">
@@ -446,7 +476,9 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 /* ---------------------------------------------------------------
    Storage
 --------------------------------------------------------------- */
-const STORE_KEY = "litemd.notes.v1";
+const BOOKS_KEY = "litemd.notebooks.v1";
+// The first notebook keeps the original key, so existing data needs no migration.
+function notesKey(id){ return id==="default" ? "litemd.notes.v1" : "litemd.notes.v1."+id; }
 const SETTINGS_KEY = "litemd.settings.v1";
 
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,8); }
@@ -454,7 +486,7 @@ function nowIso(){ return new Date().toISOString(); }
 
 function loadState(){
   try{
-    const raw = localStorage.getItem(STORE_KEY);
+    const raw = localStorage.getItem(notesKey(books.current));
     if(raw) return JSON.parse(raw);
   }catch(e){ console.warn("storage read failed", e); }
   return { notes: [] };
@@ -462,7 +494,7 @@ function loadState(){
 let storageWarningShown = false;
 function saveState(){
   try{
-    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    localStorage.setItem(notesKey(books.current), JSON.stringify(state));
     return true;
   }catch(e){
     console.warn("storage write failed", e);
@@ -513,8 +545,25 @@ function saveSettings(){
   catch(e){}
 }
 
-let state = loadState();
 let settings = loadSettings();
+// Notebooks: each has its own notes and its own GitHub repo config. The active
+// notebook's GitHub config is mirrored into settings.github, which all the
+// sync code reads; the notebook's own copy (books.books[i].github) is the
+// source of truth between sessions.
+function loadBooks(){
+  try{
+    const r = JSON.parse(localStorage.getItem(BOOKS_KEY));
+    if(r && Array.isArray(r.books) && r.books.length) return r;
+  }catch(e){}
+  return null;
+}
+let books = loadBooks() || { current:"default", books:[{ id:"default", name:"Notebook", github:Object.assign({}, settings.github) }] };
+if(!books.books.some(b=>b.id===books.current)) books.current = books.books[0].id;
+function saveBooks(){ try{ localStorage.setItem(BOOKS_KEY, JSON.stringify(books)); }catch(e){ console.warn("notebooks write failed", e); } }
+function curBook(){ return books.books.find(b=>b.id===books.current); }
+settings.github = Object.assign({ owner:"", repo:"", branch:"main", path:"notes", token:"" }, curBook().github);
+saveBooks();
+let state = loadState();
 let currentId = null;
 let saveTimer = null;
 
@@ -1697,6 +1746,7 @@ function ghConf(){
   const path = $("#ghPath").value.trim().replace(/^\/|\/$/g,"");
   const token = $("#ghToken").value.trim();
   settings.github = { owner, repo, branch, path, token };
+  curBook().github = Object.assign({}, settings.github); saveBooks();
   saveSettings();
   return { owner, repo, branch, path, token };
 }
@@ -2836,12 +2886,111 @@ let settleCounter = 0;
 const origStep = stepPhysics;
 
 /* ---------------------------------------------------------------
+   Notebooks
+--------------------------------------------------------------- */
+const bookSelect = $("#bookSelect");
+const bookOverlay = $("#bookOverlay");
+function renderBookUi(){
+  bookSelect.innerHTML = "";
+  books.books.forEach(b=>{
+    const o = document.createElement("option");
+    o.value = b.id; o.textContent = b.name; bookSelect.appendChild(o);
+  });
+  bookSelect.value = books.current;
+  $("#btnBookDelete").disabled = books.books.length<=1;
+}
+function syncRunning(){ return ghProgressWrap.classList.contains("show"); }
+// Commit whatever is in the editor, then persist the notebook we're leaving.
+function leaveBook(){
+  clearTimeout(saveTimer);
+  const n = getNote(currentId);
+  if(n && (n.title!==titleInput.value || n.content!==editor.value)){
+    n.title = titleInput.value || "Untitled"; n.content = editor.value; n.updated = nowIso();
+  }
+  saveState();
+  curBook().github = Object.assign({}, settings.github); saveBooks();
+}
+function enterBook(id){
+  clearTimeout(saveTimer);
+  books.current = id; saveBooks();
+  state = loadState();
+  if(!state.notes.length){ state.notes.push({ id:uid(), title:"Untitled", content:"", updated:nowIso() }); saveState(); }
+  settings.github = Object.assign({ owner:"", repo:"", branch:"main", path:"notes", token:"" }, curBook().github);
+  saveSettings();
+  currentId = state.notes[0].id;
+  aiChat = []; renderAiChat();
+  searchBox.value = "";
+  if(graphOverlay.classList.contains("show")) closeGraph();
+  openNote(currentId);
+  renderBookUi();
+}
+function switchBook(id){
+  if(id===books.current) return;
+  if(syncRunning()){ alert("A sync is running — wait for it to finish (or cancel it) before switching notebooks."); renderBookUi(); return; }
+  leaveBook(); enterBook(id);
+}
+bookSelect.addEventListener("change", ()=> switchBook(bookSelect.value));
+
+$("#btnBookNew").addEventListener("click", ()=>{
+  $("#bookName").value = ""; $("#bookOwner").value = ""; $("#bookRepo").value = "";
+  $("#bookBranch").value = "main"; $("#bookPath").value = "notes";
+  $("#bookToken").value = settings.github.token || "";
+  $("#bookStatus").className = "statusmsg";
+  bookOverlay.classList.add("show");
+  $("#bookName").focus();
+});
+$("#bookCancel").addEventListener("click", ()=> bookOverlay.classList.remove("show"));
+$("#bookCreate").addEventListener("click", ()=>{
+  const name = $("#bookName").value.trim();
+  const gh = {
+    owner:  $("#bookOwner").value.trim(),
+    repo:   $("#bookRepo").value.trim(),
+    branch: $("#bookBranch").value.trim() || "main",
+    path:   $("#bookPath").value.trim().replace(/^\/|\/$/g,""),
+    token:  $("#bookToken").value.trim()
+  };
+  const fail = (m)=>{ const el = $("#bookStatus"); el.textContent = m; el.className = "statusmsg err"; };
+  if(!name) return fail("Give the notebook a name.");
+  if(!!gh.owner !== !!gh.repo) return fail("Fill in both owner and repository, or leave both blank.");
+  if(syncRunning()) return fail("A sync is running — wait for it to finish first.");
+  if(gh.owner && books.books.some(b=>b.github && b.github.owner===gh.owner && b.github.repo===gh.repo &&
+       (b.github.branch||"main")===gh.branch && (b.github.path||"")===gh.path)){
+    if(!confirm("Another notebook already syncs with that exact repo and folder. Two notebooks writing the same files will overwrite each other. Use it anyway?")) return;
+  }
+  leaveBook();
+  const id = uid();
+  books.books.push({ id, name, github:gh });
+  bookOverlay.classList.remove("show");
+  enterBook(id);
+  titleInput.focus(); titleInput.select();
+});
+$("#btnBookRename").addEventListener("click", ()=>{
+  const name = prompt("Notebook name:", curBook().name);
+  if(name===null || !name.trim()) return;
+  curBook().name = name.trim(); saveBooks(); renderBookUi();
+});
+$("#btnBookDelete").addEventListener("click", ()=>{
+  if(books.books.length<=1){ alert("This is your only notebook, so it can't be deleted. Create another one first."); return; }
+  if(syncRunning()){ alert("A sync is running — wait for it to finish first."); return; }
+  const b = curBook(), g = b.github||{};
+  const repoTxt = g.owner && g.repo ? ` (${g.owner}/${g.repo})` : "";
+  if(!confirm(`Delete the notebook "${b.name}" from this browser?\n\nIts ${state.notes.length} note(s) are removed locally only. Nothing in the GitHub repo${repoTxt} is changed or deleted, and you can pull it again later by creating a notebook linked to it.\n\nThis can't be undone locally.`)) return;
+  clearTimeout(saveTimer);
+  const idx = books.books.findIndex(x=>x.id===b.id);
+  books.books.splice(idx, 1);
+  try{ localStorage.removeItem(notesKey(b.id)); }catch(e){}
+  invalidateSyncCache();
+  enterBook(books.books[Math.max(0, idx-1)].id);
+});
+renderBookUi();
+
+/* ---------------------------------------------------------------
    Keyboard shortcuts
 --------------------------------------------------------------- */
 document.addEventListener("keydown", (e)=>{
   if((e.ctrlKey||e.metaKey) && e.key==="s"){ e.preventDefault(); debounceSave(); }
   if((e.ctrlKey||e.metaKey) && e.key==="k"){ e.preventDefault(); searchBox.focus(); }
-  if(e.key==="Escape"){ if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); aiOverlay.classList.remove("show"); }
+  if(e.key==="Escape"){ if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); aiOverlay.classList.remove("show"); bookOverlay.classList.remove("show"); }
 });
 
 /* ---------------------------------------------------------------
@@ -2851,9 +3000,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "12:38 UTC";
+const BUILD_TIME = "16:02 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "505d1d1";
+const BUILD_COMMIT = "5ab08e5";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
