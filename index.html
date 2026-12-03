@@ -2713,13 +2713,21 @@ function nodeAt(px,py){
   });
 }
 
+// A press only counts as a click if the mouse barely moved; a real drag
+// (moving a node or panning) must not open a note when released.
+const DRAG_THRESHOLD = 4; // px
+let downPos = null, dragMoved = false;
 canvas.addEventListener("mousedown", (e)=>{
+  downPos = { x:e.clientX, y:e.clientY }; dragMoved = false;
   const n = nodeAt(e.clientX, e.clientY);
   if(n){ dragNode = n; }
   else { panning = true; panStart = {x:e.clientX-camX, y:e.clientY-camY}; }
 });
 window.addEventListener("mousemove", (e)=>{
+  if((dragNode || panning) && downPos && !dragMoved &&
+     Math.hypot(e.clientX-downPos.x, e.clientY-downPos.y) > DRAG_THRESHOLD) dragMoved = true;
   if(dragNode){
+    if(!dragMoved) return; // still within click tolerance: don't nudge the node
     const p = canvasToWorld(e.clientX, e.clientY);
     dragNode.x = p.x; dragNode.y = p.y; dragNode.vx=0; dragNode.vy=0;
   } else if(panning){
@@ -2734,15 +2742,12 @@ window.addEventListener("mousemove", (e)=>{
     } else graphTip.style.display="none";
   }
 });
-window.addEventListener("mouseup", (e)=>{
-  if(dragNode){
-    const n = dragNode; dragNode=null;
-    const moved = Math.abs(e.clientX - (e._downX||e.clientX));
-  }
-  panning=false;
+window.addEventListener("mouseup", ()=>{
+  dragNode = null;
+  panning = false;
 });
 canvas.addEventListener("click", (e)=>{
-  if(panning) return;
+  if(dragMoved){ dragMoved = false; return; } // it was a drag, not a click
   const n = nodeAt(e.clientX, e.clientY);
   if(n){ closeGraph(); openNote(n.id); }
 });
@@ -2794,10 +2799,10 @@ document.addEventListener("keydown", (e)=>{
 openNote(currentId);
 renderSidebar();
 
-const BUILD_DATE = "2026-12-02";
-const BUILD_TIME = "20:37 UTC";
+const BUILD_DATE = "2026-12-03";
+const BUILD_TIME = "12:23 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "4dc80af";
+const BUILD_COMMIT = "4a49e10";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
