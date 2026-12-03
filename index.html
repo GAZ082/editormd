@@ -115,6 +115,21 @@ a{color:var(--link)}
 .tree-folder-header svg.ico:not(.chev){width:13px; height:13px}
 .tree-folder-header .name{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .tree-children{margin-left:12px; padding-left:8px; border-left:1px solid var(--border)}
+.tree-folder-header .acts{margin-left:auto; display:none; gap:2px}
+.tree-folder-header:hover .acts{display:flex}
+.tree-folder-header .acts button{border:none; background:transparent; padding:0 5px; height:18px; line-height:18px; font-size:14px; color:var(--text-dim); cursor:pointer; border-radius:4px}
+.tree-folder-header .acts button:hover{background:var(--border); color:var(--text)}
+.tree-folder-header.drop, .tree-children.drop, #noteList.drop-root{background:var(--panel); outline:2px dashed var(--accent); outline-offset:-2px}
+.note-item.dragging{opacity:.45}
+#folderRow{display:flex; align-items:center; gap:6px; padding:3px 14px; border-bottom:1px solid var(--border); font-size:12px; color:var(--text-dim)}
+#folderRow svg.ico{width:13px; height:13px; flex-shrink:0}
+#folderInput{flex:1; border:none; background:transparent; padding:2px 4px; font-size:12px; color:var(--text); min-width:0}
+#folderInput:focus{outline:1px solid var(--accent); border-radius:4px}
+#ctxMenu{position:fixed; display:none; z-index:80; background:var(--panel); border:1px solid var(--border); border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.2); padding:4px; min-width:170px}
+#ctxMenu.show{display:block}
+#ctxMenu div{padding:6px 10px; border-radius:5px; cursor:pointer; font-size:13px}
+#ctxMenu div:hover{background:var(--border)}
+#ctxMenu div.danger{color:#c0392b}
 
 .pop-wrap{position:relative}
 .pop{position:absolute; top:calc(100% + 6px); left:0; z-index:60; min-width:240px; max-width:320px;
@@ -336,6 +351,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     <div id="noteList"></div>
     <div id="sidebarFoot">
       <span class="small" id="noteCount"></span>
+      <button id="btnNewFolder" class="icon" title="New folder"><svg class="ico"><use href="#i-folder"/></svg></button>
       <div class="spacer"></div>
       <button id="btnDelete" class="icon" title="Delete current note"><svg class="ico"><use href="#i-trash"/></svg></button>
     </div>
@@ -343,6 +359,11 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
   <div id="content">
     <div style="position:relative">
       <input id="titleInput" placeholder="Untitled note">
+    </div>
+    <div id="folderRow" title="Folder this note lives in (relative to the notebook's folder). Change it to move the note.">
+      <svg class="ico"><use href="#i-folder"/></svg>
+      <input id="folderInput" list="folderList" placeholder="(root folder) — type a path like projects/dnd" autocomplete="off">
+      <datalist id="folderList"></datalist>
     </div>
     <div id="editWrap">
       <div id="editorPane">
@@ -356,24 +377,15 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 </div>
 
 <div id="linkAuto"></div>
+<div id="ctxMenu"></div>
 
 <!-- New notebook modal -->
 <div class="overlay" id="bookOverlay">
   <div class="modal">
     <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-journal"/></svg> New notebook</h2>
-    <p class="small">Starts empty, with its own notes and its own GitHub repo. Your other notebooks are not affected. You can leave the repo blank and link it later with the GitHub button.</p>
+    <p class="small">Starts empty with its own notes. Link it to a GitHub repo later with the GitHub button.</p>
     <label>Notebook name</label>
     <input id="bookName" placeholder="e.g. Work notes">
-    <label>GitHub owner</label>
-    <input id="bookOwner" placeholder="your-username">
-    <label>Repository</label>
-    <input id="bookRepo" placeholder="my-other-notes">
-    <div class="row">
-      <div style="flex:1"><label>Branch</label><input id="bookBranch" value="main"></div>
-      <div style="flex:1"><label>Folder</label><input id="bookPath" value="notes"></div>
-    </div>
-    <label>Personal Access Token</label>
-    <input id="bookToken" type="password" placeholder="ghp_… (prefilled from the current notebook)">
     <div class="statusmsg" id="bookStatus"></div>
     <div class="row">
       <button id="bookCreate" class="primary">Create notebook</button>
@@ -503,9 +515,9 @@ function nowIso(){ return new Date().toISOString(); }
 function loadState(){
   try{
     const raw = localStorage.getItem(notesKey(books.current));
-    if(raw) return JSON.parse(raw);
+    if(raw){ const st = JSON.parse(raw); if(!Array.isArray(st.folders)) st.folders = []; return st; }
   }catch(e){ console.warn("storage read failed", e); }
-  return { notes: [] };
+  return { notes: [], folders: [] };
 }
 let storageWarningShown = false;
 function saveState(){
@@ -1168,6 +1180,7 @@ function allTagsAggregated(){
 const $ = sel => document.querySelector(sel);
 const noteListEl = $("#noteList");
 const titleInput = $("#titleInput");
+const folderInput = $("#folderInput");
 const editor = $("#editor");
 const preview = $("#preview");
 const searchBox = $("#searchBox");
@@ -1180,13 +1193,48 @@ const editWrap = $("#editWrap");
 // The subfolder (if any) a note lives in on GitHub, beyond the configured
 // root sync path — e.g. root "notes" + file "notes/project/todo.md" shows
 // "project". Returns "" for notes at the root, or never synced at all.
-function noteSubfolder(n){
-  if(!n.ghPath) return "";
-  const dir = n.ghPath.includes("/") ? n.ghPath.slice(0, n.ghPath.lastIndexOf("/")) : "";
+function pathSubfolder(p){
+  if(!p) return "";
+  const dir = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
   const root = (settings.github && settings.github.path) || "";
   let rel = dir;
   if(root && (dir===root || dir.startsWith(root+"/"))) rel = dir.slice(root.length).replace(/^\//,"");
   return rel;
+}
+function noteSubfolder(n){ return n.ghPath ? pathSubfolder(n.ghPath) : ""; }
+// Where a note lives in the sidebar/on GitHub. n.folder is set only while the
+// user's choice differs from where the file currently is (a pending move, or
+// a note that was never synced); otherwise it follows the synced path.
+function noteFolder(n){ return n.folder!==undefined ? n.folder : noteSubfolder(n); }
+function joinPath(a, b){ return [a,b].filter(Boolean).join("/"); }
+// Folder names are kept exactly as typed (case, accents, spaces) — only
+// characters GitHub/filesystems reject, and "."/".." parts, are removed.
+function cleanFolder(s){
+  return String(s||"").replace(/\\/g,"/").split("/")
+    .map(x=>x.replace(/[\u0000-\u001f<>:"|?*]/g,"").trim())
+    .filter(x=>x && x!=="." && x!=="..").join("/");
+}
+function inFolder(p, folder){ return p===folder || p.startsWith(folder+"/"); }
+function allFolderPaths(){
+  const set = new Set();
+  const add = p=>{ if(!p) return; const parts = p.split("/"); for(let i=1;i<=parts.length;i++) set.add(parts.slice(0,i).join("/")); };
+  state.notes.forEach(n=>add(noteFolder(n)));
+  (state.folders||[]).forEach(add);
+  return [...set].sort((a,b)=>a.localeCompare(b));
+}
+function setNoteFolder(n, folder){
+  n.folder = folder;
+  if(n.ghPath && folder===noteSubfolder(n)) delete n.folder;
+}
+function moveNoteToFolder(id, folder){
+  const n = getNote(id); if(!n) return;
+  folder = cleanFolder(folder);
+  if(noteFolder(n)===folder) return;
+  setNoteFolder(n, folder);
+  n.updated = nowIso();
+  saveState();
+  if(id===currentId) folderInput.value = noteFolder(n);
+  renderSidebar(searchBox.value);
 }
 // Folders the user has collapsed in the sidebar tree, keyed by their full
 // relative path (e.g. "project/deep"). Persisted so the tree stays the way
@@ -1203,8 +1251,15 @@ function toggleFolder(path){
 function buildNoteItemEl(n, showFolderBadge){
   const div = document.createElement("div");
   div.className = "note-item"+(n.id===currentId?" active":"");
+  div.draggable = true;
+  div.addEventListener("dragstart", e=>{
+    e.dataTransfer.setData("text/litemd-note", n.id);
+    e.dataTransfer.effectAllowed = "move";
+    div.classList.add("dragging");
+  });
+  div.addEventListener("dragend", ()=> div.classList.remove("dragging"));
   const snippet = parseFrontmatter(n.content).body.replace(/[#>*`_\[\]-]/g," ").trim().slice(0,80);
-  const folder = showFolderBadge ? noteSubfolder(n) : "";
+  const folder = showFolderBadge ? noteFolder(n) : "";
   const folderHtml = folder ? `<div class="f"><svg class="ico"><use href="#i-folder"/></svg> ${escapeHtml(folder)}</div>` : "";
   div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div>${folderHtml}<div class="s">${escapeHtml(snippet)}</div>`;
   div.addEventListener("click", ()=> openNote(n.id));
@@ -1215,20 +1270,111 @@ function buildNoteItemEl(n, showFolderBadge){
 // "project/deep" becomes root.folders.project.folders.deep.notes. Notes with
 // no subfolder (local-only, or synced at the configured root) sit directly
 // under root.notes.
-function buildNoteTree(notes){
+function buildNoteTree(notes, extraFolders){
   const root = { folders:{}, notes:[] };
-  for(const n of notes){
-    const rel = noteSubfolder(n);
-    if(!rel){ root.notes.push(n); continue; }
+  const nodeFor = rel=>{
     let cur = root;
     for(const part of rel.split("/")){
       if(!cur.folders[part]) cur.folders[part] = { folders:{}, notes:[] };
       cur = cur.folders[part];
     }
-    cur.notes.push(n);
+    return cur;
+  };
+  for(const n of notes){
+    const rel = noteFolder(n);
+    (rel ? nodeFor(rel) : root).notes.push(n);
   }
+  // folders that exist without (visible) notes: empty ones the user made
+  for(const f of (extraFolders||[])) if(f) nodeFor(f);
   return root;
 }
+const isNoteDrag = e=> !!e.dataTransfer && [...(e.dataTransfer.types||[])].includes("text/litemd-note");
+function makeDropTarget(el, folder){
+  el.addEventListener("dragover", e=>{ if(!isNoteDrag(e)) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect="move"; el.classList.add(el===noteListEl?"drop-root":"drop"); });
+  el.addEventListener("dragleave", e=>{ if(!el.contains(e.relatedTarget)) el.classList.remove("drop","drop-root"); });
+  el.addEventListener("drop", e=>{
+    if(!isNoteDrag(e)) return;
+    e.preventDefault(); e.stopPropagation(); el.classList.remove("drop","drop-root");
+    const id = e.dataTransfer.getData("text/litemd-note");
+    if(id) moveNoteToFolder(id, folder);
+  });
+}
+function expandFolder(path){
+  const parts = path.split("/");
+  for(let i=1;i<=parts.length;i++) collapsedFolders.delete(parts.slice(0,i).join("/"));
+  settings.collapsedFolders = [...collapsedFolders]; saveSettings();
+}
+function createNoteIn(folder){
+  const n = { id:uid(), title:"Untitled", content:"", updated: nowIso() };
+  if(folder){ n.folder = folder; expandFolder(folder); }
+  state.notes.push(n);
+  saveState();
+  openNote(n.id);
+  titleInput.focus(); titleInput.select();
+}
+function newSubfolder(parent){
+  const name = cleanFolder(prompt(parent ? `New folder inside "${parent}":` : "New folder name:", ""));
+  if(!name) return;
+  const full = joinPath(parent, name);
+  if(!state.folders.includes(full)) state.folders.push(full);
+  expandFolder(full);
+  saveState(); renderSidebar(searchBox.value);
+}
+function renameFolder(path){
+  const to = cleanFolder(prompt(`Rename or move folder "${path}" to (full path):`, path));
+  if(!to || to===path) return;
+  if(inFolder(to, path)){ alert("A folder can't be moved into itself."); return; }
+  const remap = p=> p===path ? to : (p.startsWith(path+"/") ? to+p.slice(path.length) : p);
+  for(const n of state.notes){
+    const f = noteFolder(n);
+    if(inFolder(f, path)) setNoteFolder(n, remap(f));
+  }
+  state.folders = [...new Set([...(state.folders||[]).map(remap), to])];
+  collapsedFolders = new Set([...collapsedFolders].map(remap));
+  settings.collapsedFolders = [...collapsedFolders]; saveSettings();
+  saveState();
+  if(getNote(currentId)) folderInput.value = noteFolder(getNote(currentId));
+  renderSidebar(searchBox.value);
+}
+function deleteFolder(path){
+  const doomed = state.notes.filter(n=>inFolder(noteFolder(n), path));
+  if(doomed.length && !confirm(`Delete folder "${path}" and its ${doomed.length} note(s) from this device?\n\nThe GitHub repo is not touched (a later Pull would bring the notes back).`)) return;
+  state.notes = state.notes.filter(n=>!doomed.includes(n));
+  state.folders = (state.folders||[]).filter(f=>!inFolder(f, path));
+  collapsedFolders = new Set([...collapsedFolders].filter(f=>!inFolder(f, path)));
+  settings.collapsedFolders = [...collapsedFolders]; saveSettings();
+  if(doomed.length) invalidateSyncCache();
+  if(!state.notes.length) state.notes.push({ id:uid(), title:"Untitled", content:"", updated:nowIso() });
+  saveState();
+  if(!getNote(currentId)) currentId = state.notes[0].id;
+  openNote(currentId);
+}
+const ctxMenu = $("#ctxMenu");
+function closeCtx(){ ctxMenu.classList.remove("show"); }
+function showCtx(x, y, items){
+  ctxMenu.innerHTML = "";
+  for(const it of items){
+    const row = document.createElement("div");
+    row.textContent = it.label;
+    if(it.danger) row.className = "danger";
+    row.addEventListener("click", e=>{ e.stopPropagation(); closeCtx(); it.fn(); });
+    ctxMenu.appendChild(row);
+  }
+  ctxMenu.classList.add("show");
+  ctxMenu.style.left = Math.max(4, Math.min(x, window.innerWidth-190)) + "px";
+  ctxMenu.style.top = Math.max(4, Math.min(y, window.innerHeight-170)) + "px";
+}
+function folderMenu(path, x, y){
+  showCtx(x, y, [
+    { label:"New note here", fn:()=>createNoteIn(path) },
+    { label:"New subfolder…", fn:()=>newSubfolder(path) },
+    { label:"Rename / move folder…", fn:()=>renameFolder(path) },
+    { label:"Delete folder…", fn:()=>deleteFolder(path), danger:true },
+  ]);
+}
+document.addEventListener("click", closeCtx);
+document.addEventListener("keydown", e=>{ if(e.key==="Escape") closeCtx(); });
+$("#sidebar").addEventListener("scroll", closeCtx, true);
 function renderTreeNode(container, node, path){
   const folderNames = Object.keys(node.folders).sort((a,b)=>a.localeCompare(b));
   for(const name of folderNames){
@@ -1239,12 +1385,18 @@ function renderTreeNode(container, node, path){
     header.innerHTML =
       `<svg class="ico chev${collapsed?"":" open"}"><use href="#i-chevron"/></svg>`+
       `<svg class="ico"><use href="#i-folder"/></svg>`+
-      `<span class="name">${escapeHtml(name)}</span>`;
+      `<span class="name">${escapeHtml(name)}</span>`+
+      `<span class="acts"><button class="fa-new" title="New note here">+</button><button class="fa-more" title="Folder actions">⋯</button></span>`;
     header.addEventListener("click", ()=> toggleFolder(childPath));
+    header.querySelector(".fa-new").addEventListener("click", e=>{ e.stopPropagation(); createNoteIn(childPath); });
+    header.querySelector(".fa-more").addEventListener("click", e=>{ e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); folderMenu(childPath, r.left, r.bottom+2); });
+    header.addEventListener("contextmenu", e=>{ e.preventDefault(); folderMenu(childPath, e.clientX, e.clientY); });
+    makeDropTarget(header, childPath);
     container.appendChild(header);
     if(!collapsed){
       const childWrap = document.createElement("div");
       childWrap.className = "tree-children";
+      makeDropTarget(childWrap, childPath);
       renderTreeNode(childWrap, node.folders[name], childPath);
       container.appendChild(childWrap);
     }
@@ -1253,6 +1405,11 @@ function renderTreeNode(container, node, path){
   sortedNotes.forEach(n=> container.appendChild(buildNoteItemEl(n, false)));
 }
 
+function refreshFolderList(){
+  const dl = $("#folderList"); if(!dl) return;
+  dl.innerHTML = "";
+  for(const f of allFolderPaths()){ const o = document.createElement("option"); o.value = f; dl.appendChild(o); }
+}
 function renderSidebar(filter){
   const raw = (filter||"").trim();
   const isTagQuery = raw.startsWith("#");
@@ -1278,7 +1435,8 @@ function renderSidebar(filter){
     sorted.forEach(n=> noteListEl.appendChild(buildNoteItemEl(n, true)));
   } else {
     // Browsing: group notes into their GitHub folder structure.
-    renderTreeNode(noteListEl, buildNoteTree(filtered), "");
+    renderTreeNode(noteListEl, buildNoteTree(filtered, state.folders), "");
+    refreshFolderList();
   }
 
   noteCount.textContent = filtered.length + " note" + (filtered.length===1?"":"s");
@@ -1487,6 +1645,7 @@ function openNote(id){
   const n = getNote(id);
   if(!n) return;
   titleInput.value = n.title;
+  folderInput.value = noteFolder(n);
   editor.value = n.content;
   renderSidebar(searchBox.value);
   renderPreview();
@@ -1603,13 +1762,21 @@ editor.addEventListener("paste", (e)=>{
 });
 
 searchBox.addEventListener("input", ()=> renderSidebar(searchBox.value));
+makeDropTarget(noteListEl, "");          // dropping on the list background = move to the root folder
+$("#btnNewFolder").addEventListener("click", ()=> newSubfolder(""));
+folderInput.addEventListener("change", ()=>{
+  if(!getNote(currentId)) return;
+  moveNoteToFolder(currentId, folderInput.value);
+  folderInput.value = noteFolder(getNote(currentId));
+});
+folderInput.addEventListener("keydown", e=>{
+  if(e.key==="Enter"){ e.preventDefault(); folderInput.blur(); }
+  else if(e.key==="Escape"){ e.stopPropagation(); folderInput.value = noteFolder(getNote(currentId)); folderInput.blur(); }
+});
 
 $("#btnNew").addEventListener("click", ()=>{
-  const n = { id:uid(), title:"Untitled", content:"", updated: nowIso() };
-  state.notes.push(n);
-  saveState();
-  openNote(n.id);
-  titleInput.focus(); titleInput.select();
+  const cur = getNote(currentId);
+  createNoteIn(cur ? noteFolder(cur) : "");   // new notes start in the folder you're working in
 });
 
 $("#btnDelete").addEventListener("click", ()=>{
@@ -2012,6 +2179,14 @@ function noteBaseName(n){
   return extractMainTitle(n.content) || n.title || "Untitled";
 }
 function noteFilePath(c, n){
+  // A note with an explicit folder (moved by the user, or never synced):
+  // that folder under the notebook's root. A pinned (foreign) filename is kept.
+  if(n.folder!==undefined){
+    const dir = joinPath(c.path, n.folder);
+    const pinned = n.ghKeepPath && n.ghRepoKey===repoKey(c) && n.ghPath;
+    const base = pinned ? n.ghPath.slice(n.ghPath.lastIndexOf("/")+1) : slugify(noteBaseName(n))+".md";
+    return (dir? dir+"/" : "") + base;
+  }
   // The filename IS the note's main title (its '# Heading', falling back to
   // the title field when there isn't one) — no random id suffix. If the
   // title changes, this naturally computes a different path; the push logic
@@ -2050,18 +2225,23 @@ function contentHash(str){
 }
 function markSynced(n, path, sha, content, key){
   n.ghPath = path; n.ghSha = sha; n.ghSyncedHash = contentHash(content); n.ghRepoKey = key;
+  if(n.folder!==undefined && n.folder===pathSubfolder(path)) delete n.folder;   // the move has happened
+}
+// Would the app have generated this filename itself? (used to pin foreign names)
+function hasForeignName(c, n, path, key){
+  return noteFilePath(c, Object.assign({}, n, { folder:undefined, ghPath:path, ghKeepPath:false, ghRepoKey:key })) !== path;
 }
 
 // A note whose main title changed since its last sync computes a different
 // GitHub path. Treat that as a rename: push the new file, then remove the
 // old one — but only after the user confirms, since removing a file is
 // exactly the kind of action this app is careful never to do silently.
-async function planRename(c, n, newPath, key, knownPaths){
+async function planRename(c, n, newPath, key, knownPaths, preApproved){
   const oldPath = (n.ghRepoKey===key && n.ghPath && n.ghPath!==newPath) ? n.ghPath : null;
   if(!oldPath) return { ok:true, remove:null };
-  const proceed = confirm(
-    `"${n.title}"'s main title changed, so its filename changes too:\n\n${oldPath}\n→ ${newPath}\n\n`+
-    `This renames the file on GitHub (removes the old one, adds the new one). Continue?`
+  const proceed = preApproved || confirm(
+    `"${n.title}" changes location on GitHub (its title or folder changed):\n\n${oldPath}\n→ ${newPath}\n\n`+
+    `This renames/moves the file (removes the old one, adds the new one). Continue?`
   );
   if(!proceed) return { ok:false, remove:null };
   let remove = null;
@@ -2121,7 +2301,7 @@ function migrateKeepPaths(c, key){
       const base = n.ghPath.slice(n.ghPath.lastIndexOf("/")+1).replace(/\.md$/,"");
       const looksGenerated = /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(base) && base!=="index" && base!=="readme";
       n.ghKeepPath = n.ghSyncedHash===contentHash(n.content)
-        ? noteFilePath(c, n)!==n.ghPath   // unchanged: any mismatch means foreign naming
+        ? hasForeignName(c, n, n.ghPath, key)   // unchanged: any mismatch means foreign naming
         : !looksGenerated;                // edited: only rename files that look app-generated
     }
   }
@@ -2204,6 +2384,10 @@ async function runPushAll(){
     }
 
     migrateKeepPaths(c, key);
+    // Notes moved to another folder: ask ONCE for all of them (they go out in the same single commit).
+    const pendingMoves = state.notes.filter(n=> n.folder!==undefined && n.ghPath && n.ghRepoKey===key && noteFilePath(c,n)!==n.ghPath);
+    const movesOk = !pendingMoves.length || confirm(
+      `${pendingMoves.length} note(s) were moved to a different folder.\n\nPushing renames those files on GitHub (old path removed, new path added) in the same single commit. Move them?`);
     startGhOp();
     // Phase 1: work out what actually changed (no commits yet).
     let skipped=0, unchanged=0, cancelled=false;
@@ -2216,6 +2400,8 @@ async function runPushAll(){
       setGhStatus(`Checking… ${i+1}/${total} (${n.title})`, false);
       const path = noteFilePath(c, n);
       const tick = ()=> setGhProgress(i+1, total);
+      const isMove = pendingMoves.includes(n);
+      if(isMove && !movesOk){ skipped++; tick(); continue; }
       // Unchanged since the last sync (same repo, same path, same content):
       // nothing to push, so no request at all.
       if(n.ghSha && n.ghRepoKey===key && n.ghPath===path && n.ghSyncedHash===contentHash(n.content)){
@@ -2240,7 +2426,7 @@ async function runPushAll(){
         const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
         if(!proceed){ skipped++; tick(); continue; }
       }
-      const rn = await planRename(c, n, path, key, remote.map);
+      const rn = await planRename(c, n, path, key, remote.map, isMove);
       if(!rn.ok){ skipped++; tick(); continue; }
       if(rn.remove && !removals.includes(rn.remove)) removals.push(rn.remove);
       claimed.add(path);
@@ -2330,12 +2516,12 @@ async function runPull(){
       if(existing){
         existing.content = content; existing.title = title; existing.updated = pulledStamp(content);
         markSynced(existing, f.path, data.sha, content, key);
-        existing.ghKeepPath = noteFilePath(c, existing)!==f.path;
+        existing.ghKeepPath = hasForeignName(c, existing, f.path, key);
         updated++;
       } else {
         const fresh = { id:uid(), title: title||f.name, content, updated: pulledStamp(content) };
         markSynced(fresh, f.path, data.sha, content, key);
-        fresh.ghKeepPath = noteFilePath(c, fresh)!==f.path;
+        fresh.ghKeepPath = hasForeignName(c, fresh, f.path, key);
         state.notes.push(fresh);
         added++;
       }
@@ -3018,9 +3204,7 @@ function switchBook(id){
 bookSelect.addEventListener("change", ()=> switchBook(bookSelect.value));
 
 $("#btnBookNew").addEventListener("click", ()=>{
-  $("#bookName").value = ""; $("#bookOwner").value = ""; $("#bookRepo").value = "";
-  $("#bookBranch").value = "main"; $("#bookPath").value = "notes";
-  $("#bookToken").value = settings.github.token || "";
+  $("#bookName").value = "";
   $("#bookStatus").className = "statusmsg";
   bookOverlay.classList.add("show");
   $("#bookName").focus();
@@ -3028,21 +3212,10 @@ $("#btnBookNew").addEventListener("click", ()=>{
 $("#bookCancel").addEventListener("click", ()=> bookOverlay.classList.remove("show"));
 $("#bookCreate").addEventListener("click", ()=>{
   const name = $("#bookName").value.trim();
-  const gh = {
-    owner:  $("#bookOwner").value.trim(),
-    repo:   $("#bookRepo").value.trim(),
-    branch: $("#bookBranch").value.trim() || "main",
-    path:   $("#bookPath").value.trim().replace(/^\/|\/$/g,""),
-    token:  $("#bookToken").value.trim()
-  };
+  const gh = { owner:"", repo:"", branch:"main", path:"notes", token:"" };   // linked later via the GitHub dialog
   const fail = (m)=>{ const el = $("#bookStatus"); el.textContent = m; el.className = "statusmsg err"; };
   if(!name) return fail("Give the notebook a name.");
-  if(!!gh.owner !== !!gh.repo) return fail("Fill in both owner and repository, or leave both blank.");
   if(syncRunning()) return fail("A sync is running — wait for it to finish first.");
-  if(gh.owner && books.books.some(b=>b.github && b.github.owner===gh.owner && b.github.repo===gh.repo &&
-       (b.github.branch||"main")===gh.branch && (b.github.path||"")===gh.path)){
-    if(!confirm("Another notebook already syncs with that exact repo and folder. Two notebooks writing the same files will overwrite each other. Use it anyway?")) return;
-  }
   leaveBook();
   const id = uid();
   books.books.push({ id, name, github:gh });
@@ -3086,9 +3259,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "16:10 UTC";
+const BUILD_TIME = "16:17 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "16fb40d";
+const BUILD_COMMIT = "e29c9df";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
