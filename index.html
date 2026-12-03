@@ -419,8 +419,11 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <div id="graphOverlay">
   <div id="graphBar">
     <button id="graphClose"><svg class="ico"><use href="#i-xmark"/></svg> Close</button>
-    <span class="small">Drag nodes · Click to open a note · Scroll to zoom</span>
+    <span class="small">Drag nodes · Click a note to open it, a tag to filter · Scroll to zoom</span>
     <div class="spacer"></div>
+    <label title="Show tags (frontmatter and inline #tags) as hub nodes linking the notes that share them" style="display:flex;align-items:center;gap:6px;margin:0;white-space:nowrap">
+      <input type="checkbox" id="graphTags" style="width:auto"> Tags
+    </label>
     <label id="graphSepLabel" title="How far apart separate clusters of linked notes are pushed" style="display:flex;align-items:center;gap:6px;margin:0;white-space:nowrap">
       Cluster separation
       <input type="range" id="graphSep" min="0" max="100" step="1" style="width:150px;padding:0">
@@ -472,7 +475,7 @@ function saveState(){
 }
 function loadSettings(){
   const defaults = {
-    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false, ghTrees:{}, graphSeparation:25,
+    theme:"theme-light", tabSize:2, collapsedFolders:[], fmCollapsed:false, ghTrees:{}, graphSeparation:25, graphTags:true,
     github:{ owner:"", repo:"", branch:"main", path:"notes", token:"", remember:false },
     ai:{
       provider:"google", allowEdit:false,
@@ -2611,10 +2614,10 @@ let camScale = 1, camX=0, camY=0;
 let dragNode = null, dragOffset=null;
 let panning=false, panStart=null;
 
-function buildGraph(){
-  graphNodes = state.notes.map(n=>({
-    id:n.id, title:n.title, x: (Math.random()-0.5)*400, y:(Math.random()-0.5)*400, vx:0, vy:0
-  }));
+function buildGraph(keepPositions){
+  const old = new Map(keepPositions ? graphNodes.map(n=>[n.id,n]) : []);
+  const place = (id)=>{ const o = old.get(id); return o ? { x:o.x, y:o.y } : { x:(Math.random()-0.5)*400, y:(Math.random()-0.5)*400 }; };
+  graphNodes = state.notes.map(n=>Object.assign({ id:n.id, title:n.title, vx:0, vy:0 }, place(n.id)));
   graphEdges = [];
   state.notes.forEach(n=>{
     extractLinks(n.content).forEach(t=>{
@@ -2622,6 +2625,22 @@ function buildGraph(){
       if(target && target.id!==n.id) graphEdges.push({ a:n.id, b:target.id });
     });
   });
+  // Tags (frontmatter `tags:` and inline #tags alike) become hub nodes; each
+  // note gets an edge to every tag it carries, so notes sharing a tag cluster.
+  if(settings.graphTags){
+    const hubs = new Map();
+    state.notes.forEach(n=>{
+      extractTags(n.content).forEach(t=>{
+        const k = t.toLowerCase();
+        if(!hubs.has(k)){
+          const id = "#tag:"+k;
+          hubs.set(k, Object.assign({ id, title:"#"+t, tag:t, vx:0, vy:0 }, place(id)));
+        }
+        graphEdges.push({ a:n.id, b:hubs.get(k).id });
+      });
+    });
+    hubs.forEach(h=>graphNodes.push(h));
+  }
   // Cluster = connected component of the link graph (an unlinked note is a
   // cluster of one). Union-find, so the separation slider can push whole
   // clusters apart from each other without tearing a cluster itself apart.
@@ -2695,8 +2714,10 @@ function drawGraph(){
   });
   graphNodes.forEach(n=>{
     const r = 6 + Math.min(degree(n.id)*1.8, 14);
-    ctx.beginPath(); ctx.arc(n.x,n.y,r,0,Math.PI*2);
-    ctx.fillStyle = (n===dragNode) ? "#ffb703" : nodeColor;
+    ctx.beginPath();
+    if(n.tag){ ctx.moveTo(n.x, n.y-r); ctx.lineTo(n.x+r, n.y); ctx.lineTo(n.x, n.y+r); ctx.lineTo(n.x-r, n.y); ctx.closePath(); } // tags: diamonds
+    else ctx.arc(n.x,n.y,r,0,Math.PI*2);
+    ctx.fillStyle = (n===dragNode) ? "#ffb703" : (n.tag ? "#8b5cf6" : nodeColor);
     ctx.fill();
     ctx.fillStyle = textColor;
     ctx.font = (12/camScale)+"px sans-serif";
@@ -2754,7 +2775,7 @@ window.addEventListener("mousemove", (e)=>{
       graphTip.style.display="block";
       graphTip.style.left = (e.clientX+12)+"px";
       graphTip.style.top = (e.clientY+12)+"px";
-      graphTip.textContent = n.title + " · "+degree(n.id)+" link"+(degree(n.id)===1?"":"s");
+      graphTip.textContent = n.tag ? n.title+" · "+degree(n.id)+" note"+(degree(n.id)===1?"":"s")+" (click to filter)" : n.title + " · "+degree(n.id)+" link"+(degree(n.id)===1?"":"s");
     } else graphTip.style.display="none";
   }
 });
@@ -2765,7 +2786,8 @@ window.addEventListener("mouseup", ()=>{
 canvas.addEventListener("click", (e)=>{
   if(dragMoved){ dragMoved = false; return; } // it was a drag, not a click
   const n = nodeAt(e.clientX, e.clientY);
-  if(n){ closeGraph(); openNote(n.id); }
+  if(n && n.tag){ closeGraph(); searchBox.value = "#"+n.tag; renderSidebar(searchBox.value); }
+  else if(n){ closeGraph(); openNote(n.id); }
 });
 canvas.addEventListener("wheel", (e)=>{
   e.preventDefault();
@@ -2793,7 +2815,13 @@ document.addEventListener("visibilitychange", ()=>{
 });
 $("#btnGraph").addEventListener("click", openGraph);
 $("#graphClose").addEventListener("click", closeGraph);
-$("#graphReset").addEventListener("click", buildGraph);
+$("#graphReset").addEventListener("click", ()=>buildGraph());
+const graphTagsBox = $("#graphTags");
+graphTagsBox.checked = settings.graphTags;
+graphTagsBox.addEventListener("change", ()=>{
+  settings.graphTags = graphTagsBox.checked; saveSettings();
+  buildGraph(true); // keep existing nodes where they are
+});
 const graphSep = $("#graphSep");
 function showGraphSep(){ $("#graphSepVal").textContent = settings.graphSeparation; }
 graphSep.value = settings.graphSeparation; showGraphSep();
@@ -2823,9 +2851,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "12:35 UTC";
+const BUILD_TIME = "12:38 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "26dba3d";
+const BUILD_COMMIT = "505d1d1";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
