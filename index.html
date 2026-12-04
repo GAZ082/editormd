@@ -2227,6 +2227,17 @@ function markSynced(n, path, sha, content, key){
   n.ghPath = path; n.ghSha = sha; n.ghSyncedHash = contentHash(content); n.ghRepoKey = key;
   if(n.folder!==undefined && n.folder===pathSubfolder(path)) delete n.folder;   // the move has happened
 }
+// Two notes can compute the same filename (several "Untitled", same title…).
+// A note keeps the path it already owns; otherwise it gets -2, -3… so notes
+// never overwrite each other or get skipped.
+function freePath(c, n, key, path, claimed){
+  const ownedByOther = p=> state.notes.some(m=> m!==n && m.ghRepoKey===key && m.ghPath===p);
+  const taken = p=> (claimed && claimed.has(p)) || ownedByOther(p);
+  if(!taken(path)) return path;
+  const base = path.replace(/\.md$/,"");
+  for(let i=2; i<1000; i++){ const q = base+"-"+i+".md"; if(!taken(q)) return q; }
+  return path;
+}
 // Would the app have generated this filename itself? (used to pin foreign names)
 function hasForeignName(c, n, path, key){
   return noteFilePath(c, Object.assign({}, n, { folder:undefined, ghPath:path, ghKeepPath:false, ghRepoKey:key })) !== path;
@@ -2317,7 +2328,7 @@ async function runPushOne(){
   n.content = editor.value;
   setGhStatus("Checking…", false);
   try{
-    const path = noteFilePath(c, n);
+    const path = freePath(c, n, key, noteFilePath(c, n));
     const existing = await ghGetFile(c, path);
     if(existing){
       if(n.ghSha && n.ghSha !== existing.sha){
@@ -2333,15 +2344,11 @@ async function runPushOne(){
     const rn = await planRename(c, n, path, key);
     if(!rn.ok){ setGhStatus("Push cancelled.", false); return; }
     setGhStatus("Pushing…", false);
-    if(rn.remove){
-      // a rename is one commit: new file added + old file removed together
-      const f = { path, content:n.content };
-      await ghCommitBatch(c, [f], [rn.remove], "Rename "+rn.remove+" -> "+path, ()=>false, ()=>{});
-      markSynced(n, path, f.sha, n.content, key);
-    }else{
-      const res = await ghPutFile(c, path, n.content, existing? existing.sha : null, "Update "+n.title);
-      markSynced(n, path, res.content.sha, n.content, key);
-    }
+    // Always a Git Data API commit: also handles empty notes (the Contents API rejects empty files)
+    // and a rename (new file added + old removed) in the same single commit.
+    const f = { path, content:n.content };
+    await ghCommitBatch(c, [f], rn.remove? [rn.remove] : [], rn.remove? "Rename "+rn.remove+" -> "+path : "Update "+n.title, ()=>false, ()=>{});
+    markSynced(n, path, f.sha, n.content, key);
     n.updated = nowIso();
     saveState();
     setGhStatus("✓ Pushed \""+n.title+"\" to "+path, false);
@@ -2398,7 +2405,7 @@ async function runPushAll(){
       const n = state.notes[i];
       if(ghCancelRequested){ cancelled = true; break; }
       setGhStatus(`Checking… ${i+1}/${total} (${n.title})`, false);
-      const path = noteFilePath(c, n);
+      const path = freePath(c, n, key, noteFilePath(c, n), claimed);
       const tick = ()=> setGhProgress(i+1, total);
       const isMove = pendingMoves.includes(n);
       if(isMove && !movesOk){ skipped++; tick(); continue; }
@@ -2407,7 +2414,6 @@ async function runPushAll(){
       if(n.ghSha && n.ghRepoKey===key && n.ghPath===path && n.ghSyncedHash===contentHash(n.content)){
         unchanged++; tick(); continue;
       }
-      if(claimed.has(path)){ skipped++; tick(); continue; } // two notes, one filename
       // One tree listing (fetched once, on first need) tells us every remote
       // file's sha — no per-note downloads.
       const remote = await getRemote();
@@ -3259,9 +3265,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "13:18 UTC";
+const BUILD_TIME = "15:52 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "7c67688";
+const BUILD_COMMIT = "a46ec11";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
