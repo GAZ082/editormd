@@ -409,7 +409,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     <label>Branch</label>
     <input id="ghBranch" placeholder="main" value="main">
     <label>Folder path (optional)</label>
-    <input id="ghPath" placeholder="notes">
+    <input id="ghPath" placeholder="(empty = repo root)">
     <div class="row" style="justify-content:flex-end">
       <span class="small" id="ghConnStatus"></span>
     </div>
@@ -1982,7 +1982,7 @@ function openGhModal(){
   $("#ghOwner").value = settings.github.owner||"";
   $("#ghRepo").value = settings.github.repo||"";
   $("#ghBranch").value = settings.github.branch||"main";
-  $("#ghPath").value = settings.github.path||"notes";
+  $("#ghPath").value = settings.github.path==null ? "notes" : settings.github.path;   // empty = repo root, respected
   $("#ghToken").value = settings.github.token||"";
   $("#ghConnStatus").textContent = settings.github.owner && settings.github.repo ? `${settings.github.owner}/${settings.github.repo}@${settings.github.branch}` : "Not configured";
   ghStatus.className = "statusmsg";
@@ -3259,9 +3259,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "16:17 UTC";
+const BUILD_TIME = "13:18 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "e29c9df";
+const BUILD_COMMIT = "7c67688";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
