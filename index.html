@@ -2175,6 +2175,11 @@ function extractMainTitle(content){
   if(t!==undefined && typeof t!=="object" && String(t).trim()) return String(t).trim();
   return extractH1(content);
 }
+// A note nobody has named yet ("Untitled" / blank) is never pushed to GitHub.
+function isUnnamed(n){
+  const t = (extractMainTitle(n.content) || n.title || "").trim().toLowerCase();
+  return !t || t==="untitled";
+}
 function noteBaseName(n){
   return extractMainTitle(n.content) || n.title || "Untitled";
 }
@@ -2326,6 +2331,7 @@ async function runPushOne(){
   const key = repoKey(c);
   migrateKeepPaths(c, key);
   n.content = editor.value;
+  if(isUnnamed(n)){ setGhStatus("Name this note first — notes called \"Untitled\" are not pushed.", true); return; }
   setGhStatus("Checking…", false);
   try{
     const path = freePath(c, n, key, noteFilePath(c, n));
@@ -2397,7 +2403,7 @@ async function runPushAll(){
       `${pendingMoves.length} note(s) were moved to a different folder.\n\nPushing renames those files on GitHub (old path removed, new path added) in the same single commit. Move them?`);
     startGhOp();
     // Phase 1: work out what actually changed (no commits yet).
-    let skipped=0, unchanged=0, cancelled=false;
+    let skipped=0, unchanged=0, unnamed=0, cancelled=false;
     const changes=[], removals=[], claimed=new Set();
     const total = state.notes.length;
     setGhProgress(0, total);
@@ -2405,6 +2411,7 @@ async function runPushAll(){
       const n = state.notes[i];
       if(ghCancelRequested){ cancelled = true; break; }
       setGhStatus(`Checking… ${i+1}/${total} (${n.title})`, false);
+      if(isUnnamed(n)){ unnamed++; setGhProgress(i+1, total); continue; }
       const path = freePath(c, n, key, noteFilePath(c, n), claimed);
       const tick = ()=> setGhProgress(i+1, total);
       const isMove = pendingMoves.includes(n);
@@ -2462,7 +2469,7 @@ async function runPushAll(){
     clearGhProgress();
     setGhStatus(cancelled
       ? "Cancelled. Nothing was pushed."
-      : "✓ Pushed "+pushed+" note(s)"+(pushed?" in 1 commit":"")+"."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : ""), false);
+      : "✓ Pushed "+pushed+" note(s)"+(pushed?" in 1 commit":"")+"."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : "")+(unnamed? " "+unnamed+" unnamed note(s) not pushed." : ""), false);
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
@@ -3265,9 +3272,9 @@ openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "15:52 UTC";
+const BUILD_TIME = "16:13 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "a46ec11";
+const BUILD_COMMIT = "6113ba1";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
