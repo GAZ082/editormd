@@ -2121,7 +2121,7 @@ function rememberTree(key, treeSha){ settings.ghTrees = settings.ghTrees||{}; se
 // -> { files:[{path,name,sha}], treeSha, unchanged }. One small request for
 // the branch head; the (larger) recursive tree is only downloaded when its
 // sha differs from knownTreeSha.
-let ghListCache = { id:"", treeSha:"", files:null }; // last listing, so Pull→Push (Sync) lists once
+let ghListCache = { id:"", treeSha:"", files:null, folders:[] }; // last listing, so Pull→Push (Sync) lists once
 async function ghListDirRecursive(c, knownTreeSha){
   const refUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/branches/${encodeURIComponent(c.branch)}`;
   const refRes = await ghRequest(refUrl, { headers: ghHeaders(c.token) });
@@ -2131,9 +2131,9 @@ async function ghListDirRecursive(c, knownTreeSha){
   const treeSha = branchData.commit.commit.tree.sha;
   const cacheId = repoKey(c);
   if(ghListCache.id===cacheId && ghListCache.treeSha===treeSha && ghListCache.files){
-    return { files:ghListCache.files, treeSha, unchanged: !!knownTreeSha && knownTreeSha===treeSha };
+    return { files:ghListCache.files, folders:ghListCache.folders, treeSha, unchanged: !!knownTreeSha && knownTreeSha===treeSha };
   }
-  if(knownTreeSha && knownTreeSha===treeSha) return { files:[], treeSha, unchanged:true };
+  if(knownTreeSha && knownTreeSha===treeSha) return { files:[], folders:[], treeSha, unchanged:true };
 
   const treeUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/git/trees/${treeSha}?recursive=1`;
   const treeRes = await ghRequest(treeUrl, { headers: ghHeaders(c.token) });
@@ -2144,10 +2144,16 @@ async function ghListDirRecursive(c, knownTreeSha){
   }
   const prefix = c.path ? c.path+"/" : "";
   const files = treeData.tree
-    .filter(item => item.type==="blob" && item.path.endsWith(".md") && item.path.startsWith(prefix))
+    .filter(item => item.type==="blob" && /\.md$/i.test(item.path) && item.path.startsWith(prefix))
     .map(item => ({ path: item.path, name: item.path.slice(item.path.lastIndexOf("/")+1), sha: item.sha }));
-  if(!treeData.truncated) ghListCache = { id:cacheId, treeSha, files };
-  return { files, treeSha, unchanged:false, truncated:!!treeData.truncated };
+  // Every directory under the notebook's root (even empty ones holding only a
+  // .gitkeep, or non-note files), as paths relative to it.
+  const folders = treeData.tree
+    .filter(item => item.type==="tree" && item.path.startsWith(prefix) && item.path.length>prefix.length)
+    .map(item => item.path.slice(prefix.length))
+    .filter(p => !p.split("/").some(seg => seg.startsWith(".")));
+  if(!treeData.truncated) ghListCache = { id:cacheId, treeSha, files, folders };
+  return { files, folders, treeSha, unchanged:false, truncated:!!treeData.truncated };
 }
 // Git's own blob id for some text (sha1 of "blob <bytes>\0<bytes>"), so local
 // content can be compared with a remote file's sha WITHOUT downloading it.
@@ -2489,7 +2495,12 @@ async function runPull(){
     const listing = await ghListDirRecursive(c, (settings.ghTrees||{})[key]);
     if(listing.unchanged){ setGhStatus("✓ Already up to date — nothing to download.", false); return false; }
     const files = listing.files;
-    if(!files.length){ setGhStatus("Nothing to pull — no .md files found at that path.", false); return; }
+    // Folders that exist on GitHub show up locally too, even with no notes in them.
+    let newFolders = 0;
+    state.folders = state.folders||[];
+    for(const f of (listing.folders||[])) if(!state.folders.includes(f)){ state.folders.push(f); newFolders++; }
+    if(newFolders){ saveState(); renderSidebar(); }
+    if(!files.length){ setGhStatus(newFolders ? `✓ Pulled ${newFolders} folder(s) (no .md files found).` : "Nothing to pull — no .md files found at that path.", false); if(newFolders) rememberTree(key, listing.treeSha); return; }
 
     // Guard local edits that haven't been pushed yet: if a note's content has
     // moved on since its last recorded sync, pulling would silently replace
@@ -2544,7 +2555,7 @@ async function runPull(){
     renderPreview();
     clearGhProgress();
     if(!cancelled && !listing.truncated) rememberTree(key, listing.treeSha);
-    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated, ${current} already current (not downloaded).`, false);
+    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated, ${current} already current (not downloaded)${newFolders?`, ${newFolders} new folder(s)`:""}.`, false);
     return cancelled;
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
