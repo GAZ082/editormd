@@ -202,6 +202,12 @@ a{color:var(--link)}
 #linkAuto div{padding:5px 10px; cursor:pointer}
 #linkAuto div:hover, #linkAuto div.sel{background:var(--accent); color:var(--accent-text)}
 
+#toast{
+  position:fixed; left:50%; bottom:28px; transform:translateX(-50%); display:none; z-index:200;
+  background:var(--panel); border:1px solid var(--border); border-radius:6px; box-shadow:var(--shadow); padding:8px 14px;
+}
+#toast.show{display:block}
+
 /* Modal */
 .overlay{
   position:fixed; inset:0; background:rgba(0,0,0,.4); display:none;
@@ -378,6 +384,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 
 <div id="linkAuto"></div>
 <div id="ctxMenu"></div>
+<div id="toast" role="status"></div>
 
 <!-- New notebook modal -->
 <div class="overlay" id="bookOverlay">
@@ -595,6 +602,57 @@ let state = loadState();
 let currentId = null;
 let saveTimer = null;
 
+/* ---------------------------------------------------------------
+   Snippets
+   The root note "snippets" (snippets.md on GitHub) defines words: a line
+   holding only @word@ starts one, and its text runs to the next such line.
+   Typing @word@ in any other note replaces it with that text.
+--------------------------------------------------------------- */
+const DEFAULT_SNIPPETS = `A line holding only @word@ starts a snippet, and its text runs until the next one.
+Type @word@ in any other note to insert it. You can use {{date}}, {{time}}, {{title}} and {{cursor}}.
+
+@frontmatter@
+---
+tags: []
+created: {{date}}
+---
+{{cursor}}
+`;
+const SNIPPET_HEAD_RE = /^@([A-Za-z0-9_-]+)@[ \t]*$/;
+function isSnippetsNote(n){
+  if(!n || noteFolder(n)!=="") return false;
+  return /^snippets(\.md)?$/i.test((n.title||"").trim()) || /(^|\/)snippets\.md$/i.test(n.ghPath||"");
+}
+// The untouched default is never pushed, so it can't overwrite a repo's own snippets.md.
+function isPristineSnippets(n){ return isSnippetsNote(n) && !n.ghPath && n.content===DEFAULT_SNIPPETS; }
+function isRootSnippetsPath(c, path){ return path.toLowerCase()===((c.path? c.path+"/" : "")+"snippets.md").toLowerCase(); }
+// -> Map of lowercase word -> {name, text}
+function parseSnippets(content){
+  const map = new Map();
+  let name = null, lines = [];
+  const flush = ()=>{ if(name!==null) map.set(name.toLowerCase(), { name, text: lines.join("\n").replace(/\n+$/,"") }); };
+  String(content||"").split(/\r?\n/).forEach(line=>{
+    const m = SNIPPET_HEAD_RE.exec(line);
+    if(m){ flush(); name = m[1]; lines = []; }
+    else lines.push(line);
+  });
+  flush();
+  return map;
+}
+function getSnippets(){
+  const n = state.notes.find(isSnippetsNote);
+  return n ? parseSnippets(n.content) : new Map();
+}
+// Add the default snippets note once per notebook (deleting it is respected).
+function seedSnippets(){
+  if(curBook().snippetsSeeded) return;
+  if(!state.notes.some(isSnippetsNote)){
+    state.notes.push({ id:uid(), title:"snippets", content:DEFAULT_SNIPPETS, updated: nowIso() });
+    if(!saveState()) return;
+  }
+  curBook().snippetsSeeded = true; saveBooks();
+}
+
 if(state.notes.length === 0){
   const id = uid();
   state.notes.push({
@@ -626,6 +684,7 @@ Try creating a new note and linking back here with [[Welcome]].
 } else {
   currentId = state.notes[0].id;
 }
+seedSnippets();
 
 /* ---------------------------------------------------------------
    Minimal Markdown parser (no external deps, kept intentionally small)
@@ -1162,10 +1221,13 @@ function extractTags(content){
   });
   return [...seen.values()];
 }
+// The snippets note holds templates, so its #tags and [[links]] don't count.
+function noteTags(n){ return isSnippetsNote(n) ? [] : extractTags(n.content); }
+function noteLinks(n){ return isSnippetsNote(n) ? [] : extractLinks(n.content); }
 function allTagsAggregated(){
   const map = new Map(); // lowercase -> {display, count}
   state.notes.forEach(n=>{
-    extractTags(n.content).forEach(tag=>{
+    noteTags(n).forEach(tag=>{
       const key = tag.toLowerCase();
       if(!map.has(key)) map.set(key, { display: tag, count: 0 });
       map.get(key).count++;
@@ -1419,7 +1481,7 @@ function renderSidebar(filter){
 
   const matches = (n) => {
     if(isTagQuery){
-      const tags = extractTags(n.content).map(t=>t.toLowerCase());
+      const tags = noteTags(n).map(t=>t.toLowerCase());
       return tagQuery==="" ? tags.length>0 : tags.some(t=>t.startsWith(tagQuery));
     }
     if(q) return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
@@ -1596,9 +1658,11 @@ function renderPreview(){
   const liveContent = editor.value;
   const liveTitle = titleInput.value || n.title || "Untitled";
   const fm = parseFrontmatter(liveContent);
-  let html = renderFrontmatterPanel(fm) + renderMarkdown(fm.body);
+  let html = isSnippetsNote(n)
+    ? [...parseSnippets(liveContent).values()].map(x=>`<h3>@${escapeHtml(x.name)}@</h3><pre><code>${escapeHtml(x.text)}</code></pre>`).join("")
+    : renderFrontmatterPanel(fm) + renderMarkdown(fm.body);
 
-  const backlinks = state.notes.filter(o => o.id!==n.id && extractLinks(o.content).some(l=>l.toLowerCase()===liveTitle.toLowerCase()));
+  const backlinks = state.notes.filter(o => o.id!==n.id && noteLinks(o).some(l=>l.toLowerCase()===liveTitle.toLowerCase()));
   if(backlinks.length){
     html += `<div class="backlinks"><b>Linked from:</b> ` +
       backlinks.map(b=>`<a class="wikilink" href="#" data-wikilink="${escapeHtml(b.title)}">${escapeHtml(b.title)}</a>`).join(", ") +
@@ -1665,11 +1729,81 @@ function debounceSave(){
 }
 
 titleInput.addEventListener("input", ()=>{ renderPreview(); debounceSave(); });
-editor.addEventListener("input", ()=>{
+editor.addEventListener("input", (e)=>{
+  if(expandSnippet(e)) return;   // the replacement fires its own input event
   renderPreview();
   debounceSave();
   handleAutocomplete();
 });
+
+// Is `pos` inside a code block or inline code?
+function inCode(text, pos){
+  const lines = text.slice(0, pos).split("\n");
+  const line = lines.pop();
+  if(lines.filter(l=>/^\s*```/.test(l)).length % 2) return true;
+  if((line.split("`").length-1) % 2) return true;
+  return /^( {4}|\t)/.test(line) && !(lines[lines.length-1]||"").trim();
+}
+function fillSnippet(text){
+  const d = new Date(), p = x=>String(x).padStart(2,"0");
+  const vars = {
+    date: d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate()),
+    time: p(d.getHours())+":"+p(d.getMinutes()),
+    title: titleInput.value
+  };
+  const out = text.replace(/\{\{(date|time|title)\}\}/g, (m,k)=> vars[k]);
+  const at = out.indexOf("{{cursor}}");
+  const clean = out.split("{{cursor}}").join("");
+  return { text: clean, cursor: at<0 ? clean.length : at };
+}
+// Replace a range as if typed, so Ctrl+Z brings the original back.
+function typeOver(start, end, text){
+  editor.focus();
+  editor.setSelectionRange(start, end);
+  if(document.execCommand && document.execCommand("insertText", false, text)) return;
+  editor.setRangeText(text, start, end, "end");
+  editor.dispatchEvent(new Event("input"));
+}
+let expanding = false;
+let toastTimer = null;
+function toast(msg){
+  const el = $("#toast");
+  el.textContent = msg; el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=> el.classList.remove("show"), 3500);
+}
+function expandSnippet(e){
+  const type = (e && e.inputType) || "";
+  if(expanding || !/^insert(Text|CompositionText|ReplacementText)$/.test(type)) return false;
+  const value = editor.value, pos = editor.selectionStart;
+  if(value[pos-1]!=="@" || editor.selectionEnd!==pos) return false;
+  const m = /(^|[^A-Za-z0-9_.])@([A-Za-z0-9_-]+)@$/.exec(value.slice(Math.max(0,pos-80), pos));
+  if(!m || isSnippetsNote(getNote(currentId))) return false;
+  const snip = getSnippets().get(m[2].toLowerCase());
+  let start = pos - m[2].length - 2;
+  if(!snip || inCode(value, start)) return false;
+  const out = fillSnippet(snip.text);
+  let insert = out.text, cursor = out.cursor;
+  if(parseFrontmatter(out.text+"\n").has){
+    // Frontmatter only works at the very top of a note.
+    let before = value.slice(0, start);
+    const after = value.slice(pos);
+    if(parseFrontmatter(before+after).has){ toast("This note already has frontmatter."); return false; }
+    // Drop the line the word was on if nothing else is on it.
+    if(/(^|\n)$/.test(before) && /^(\n|$)/.test(after)) before = before.replace(/\n$/,"");
+    before = before.replace(/^\s*\n/,"");
+    const gap = (before || (after && after[0]!=="\n" && !insert.endsWith("\n"))) && !insert.endsWith("\n") ? "\n" : "";
+    insert += gap + before;
+    start = 0;
+  }
+  expanding = true;
+  linkAuto.style.display = "none";
+  typeOver(start, pos, insert);
+  expanding = false;
+  editor.setSelectionRange(start+cursor, start+cursor);
+  renderPreview(); debounceSave();
+  return true;
+}
 
 /* ---------------------------------------------------------------
    Pasting images
@@ -1798,18 +1932,22 @@ $("#btnViewPreview").addEventListener("click", ()=> editWrap.className = "previe
    [[ autocomplete
 --------------------------------------------------------------- */
 const linkAuto = $("#linkAuto");
-let autoMatches = [], autoSel = -1, autoStart = -1;
+let autoMatches = [], autoSel = -1, autoStart = -1, autoSnippet = false;
 
 function handleAutocomplete(){
   const pos = editor.selectionStart;
   const text = editor.value.slice(0, pos);
-  const m = text.match(/\[\[([^\]\n]*)$/);
-  if(!m){ linkAuto.style.display="none"; return; }
+  let m = text.match(/\[\[([^\]\n]*)$/);
+  autoSnippet = !m;
+  if(autoSnippet) m = text.match(/(?:^|[\s(])@([A-Za-z0-9_-]*)$/);
+  if(!m || (autoSnippet && (isSnippetsNote(getNote(currentId)) || inCode(editor.value, pos)))){ linkAuto.style.display="none"; return; }
   const q = m[1].toLowerCase();
   autoStart = pos - m[1].length;
-  autoMatches = state.notes.filter(n=> n.title.toLowerCase().includes(q)).slice(0,8);
+  autoMatches = autoSnippet
+    ? [...getSnippets().values()].filter(x=> x.name.toLowerCase().startsWith(q)).map(x=>x.name).slice(0,8)
+    : state.notes.filter(n=> n.title.toLowerCase().includes(q)).map(n=>n.title).slice(0,8);
   if(!autoMatches.length){ linkAuto.style.display="none"; return; }
-  linkAuto.innerHTML = autoMatches.map((n,idx)=>`<div data-idx="${idx}">${escapeHtml(n.title)}</div>`).join("");
+  linkAuto.innerHTML = autoMatches.map((t,idx)=>`<div data-idx="${idx}">${escapeHtml(autoSnippet ? "@"+t+"@" : t)}</div>`).join("");
   autoSel = 0;
   [...linkAuto.children].forEach((el,idx)=> el.classList.toggle("sel", idx===autoSel));
   positionAutocomplete();
@@ -1823,8 +1961,13 @@ function positionAutocomplete(){
 }
 function commitAutocomplete(idx){
   if(idx<0 || idx>=autoMatches.length) return;
-  const title = autoMatches[idx].title;
+  const title = autoMatches[idx];
   const pos = editor.selectionStart;
+  if(autoSnippet){
+    linkAuto.style.display="none";
+    typeOver(autoStart, pos, title+"@");   // typing the closing @ expands it
+    return;
+  }
   const before = editor.value.slice(0, autoStart);
   const after = editor.value.slice(pos);
   const closing = after.startsWith("]]") ? "" : "]]";
@@ -1901,6 +2044,7 @@ editor.addEventListener("keydown", (e)=>{
 function updateAutoSel(){ [...linkAuto.children].forEach((el,idx)=> el.classList.toggle("sel", idx===autoSel)); }
 linkAuto.addEventListener("mousedown", (e)=>{
   const d = e.target.closest("div[data-idx]");
+  e.preventDefault();   // keep focus in the editor
   if(d) commitAutocomplete(parseInt(d.getAttribute("data-idx"),10));
 });
 document.addEventListener("click", (e)=>{ if(e.target!==editor) linkAuto.style.display="none"; });
@@ -2183,10 +2327,12 @@ function extractMainTitle(content){
 }
 // A note nobody has named yet ("Untitled" / blank) is never pushed to GitHub.
 function isUnnamed(n){
+  if(isSnippetsNote(n)) return false;
   const t = (extractMainTitle(n.content) || n.title || "").trim().toLowerCase();
   return !t || t==="untitled";
 }
 function noteBaseName(n){
+  if(isSnippetsNote(n)) return "snippets";   // a "# Heading" inside a snippet must not rename the file
   return extractMainTitle(n.content) || n.title || "Untitled";
 }
 function noteFilePath(c, n){
@@ -2337,6 +2483,7 @@ async function runPushOne(){
   const key = repoKey(c);
   migrateKeepPaths(c, key);
   n.content = editor.value;
+  if(isPristineSnippets(n)){ setGhStatus("Edit snippets first: the untouched default is not pushed.", true); return; }
   if(isUnnamed(n)){ setGhStatus("Name this note first — notes called \"Untitled\" are not pushed.", true); return; }
   setGhStatus("Checking…", false);
   try{
@@ -2418,6 +2565,7 @@ async function runPushAll(){
       if(ghCancelRequested){ cancelled = true; break; }
       setGhStatus(`Checking… ${i+1}/${total} (${n.title})`, false);
       if(isUnnamed(n)){ unnamed++; setGhProgress(i+1, total); continue; }
+      if(isPristineSnippets(n)){ setGhProgress(i+1, total); continue; }
       const path = freePath(c, n, key, noteFilePath(c, n), claimed);
       const tick = ()=> setGhProgress(i+1, total);
       const isMove = pendingMoves.includes(n);
@@ -2440,6 +2588,9 @@ async function runPushAll(){
         if(localSha) same = localSha===remoteSha;
         else { const f = await ghGetFile(c, path); same = !!f && b64DecodeUtf8(f.content)===n.content; }
         if(same){ markSynced(n, path, remoteSha, n.content, key); unchanged++; tick(); continue; }
+      }
+      if(existing && !n.ghSha && isSnippetsNote(n)){
+        if(!confirm(`The repo already has its own "${path}". Overwrite it with your local snippets?`)){ skipped++; tick(); continue; }
       }
       if(existing && n.ghSha && n.ghSha !== existing.sha){
         const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
@@ -2506,9 +2657,11 @@ async function runPull(){
     // moved on since its last recorded sync, pulling would silently replace
     // those changes. List them up front and let the user decide.
     const conflicts = state.notes.filter(n =>
-      n.ghPath && n.ghRepoKey===key && n.ghSyncedHash &&
+      (n.ghPath && n.ghRepoKey===key && n.ghSyncedHash &&
       contentHash(n.content) !== n.ghSyncedHash &&
-      files.some(f=>f.path===n.ghPath && f.sha!==n.ghSha)   // only if GitHub's copy actually differs
+      files.some(f=>f.path===n.ghPath && f.sha!==n.ghSha)) ||   // only if GitHub's copy actually differs
+      // snippets edited here but never synced, and the repo brings its own
+      (isSnippetsNote(n) && !n.ghPath && !isPristineSnippets(n) && files.some(f=>isRootSnippetsPath(c, f.path)))
     );
     if(conflicts.length){
       const proceed = confirm(
@@ -2535,8 +2688,10 @@ async function runPull(){
       const content = b64DecodeUtf8(data.content);
       // The file's own main title ('# Heading') is the source of truth; fall
       // back to a prettified filename only when the file has no heading.
-      const title = extractMainTitle(content) || f.name.replace(/\.md$/,"").replace(/-/g," ");
-      let existing = state.notes.find(n=> n.ghPath===f.path);
+      const snippetsFile = isRootSnippetsPath(c, f.path);
+      const title = snippetsFile ? "snippets" : (extractMainTitle(content) || f.name.replace(/\.md$/,"").replace(/-/g," "));
+      let existing = state.notes.find(n=> n.ghPath===f.path)
+        || (snippetsFile ? state.notes.find(n=> !n.ghPath && isSnippetsNote(n)) : null);
       if(existing){
         existing.content = content; existing.title = title; existing.updated = pulledStamp(content);
         markSynced(existing, f.path, data.sha, content, key);
@@ -2725,7 +2880,7 @@ function aiToolList(allowEdit){
   return tools;
 }
 function aiNoteSummary(n){
-  const s = { id:n.id, title:n.title||"Untitled", tags:extractTags(n.content), updated:n.updated||"" };
+  const s = { id:n.id, title:n.title||"Untitled", tags:noteTags(n), updated:n.updated||"" };
   const created = noteDates(n.content).created;
   if(created) s.created = created;
   return s;
@@ -2966,7 +3121,7 @@ function buildGraph(keepPositions){
   graphNodes = state.notes.map(n=>Object.assign({ id:n.id, title:n.title, vx:0, vy:0 }, place(n.id)));
   graphEdges = [];
   state.notes.forEach(n=>{
-    extractLinks(n.content).forEach(t=>{
+    noteLinks(n).forEach(t=>{
       const target = noteByTitle(t);
       if(target && target.id!==n.id) graphEdges.push({ a:n.id, b:target.id });
     });
@@ -2976,7 +3131,7 @@ function buildGraph(keepPositions){
   if(settings.graphTags){
     const hubs = new Map();
     state.notes.forEach(n=>{
-      extractTags(n.content).forEach(t=>{
+      noteTags(n).forEach(t=>{
         const k = t.toLowerCase();
         if(!hubs.has(k)){
           const id = "#tag:"+k;
@@ -3214,6 +3369,7 @@ function enterBook(id){
   settings.github = Object.assign({ owner:"", repo:"", branch:"main", path:"notes", token:"" }, curBook().github);
   saveSettings();
   currentId = state.notes[0].id;
+  seedSnippets();
   aiChat = []; renderAiChat();
   searchBox.value = "";
   if(graphOverlay.classList.contains("show")) closeGraph();
@@ -3282,10 +3438,10 @@ document.addEventListener("keydown", (e)=>{
 openNote(currentId);
 renderSidebar();
 
-const BUILD_DATE = "2026-12-03";
-const BUILD_TIME = "16:13 UTC";
+const BUILD_DATE = "2026-12-28";
+const BUILD_TIME = "20:35 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "6113ba1";
+const BUILD_COMMIT = "d1f67ad";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
