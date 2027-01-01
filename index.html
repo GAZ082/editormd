@@ -1442,7 +1442,8 @@ function renameFolder(path){
 }
 function deleteFolder(path){
   const doomed = state.notes.filter(n=>inFolder(noteFolder(n), path));
-  if(doomed.length && !confirm(`Delete folder "${path}" and its ${doomed.length} note(s) from this device?\n\nThe GitHub repo is not touched (a later Pull would bring the notes back).`)) return;
+  if(doomed.length && !confirm(`Delete folder "${path}" and its ${doomed.length} note(s) from this device?`+(doomed.some(n=>n.ghSha) ? `\n\nThe next Push also deletes them from GitHub.` : ""))) return;
+  rememberDeleted(doomed);
   state.notes = state.notes.filter(n=>!doomed.includes(n));
   state.folders = (state.folders||[]).filter(f=>!inFolder(f, path));
   collapsedFolders = new Set([...collapsedFolders].filter(f=>!inFolder(f, path)));
@@ -1965,7 +1966,9 @@ $("#btnNew").addEventListener("click", ()=>{
 
 $("#btnDelete").addEventListener("click", ()=>{
   if(state.notes.length<=1){ alert("Can't delete the last note."); return; }
-  if(!confirm("Delete this note? This can't be undone locally.")) return;
+  const doomed = getNote(currentId);
+  if(!confirm("Delete this note? This can't be undone locally."+(doomed && doomed.ghSha ? "\n\nThe next Push also deletes it from GitHub." : ""))) return;
+  rememberDeleted([doomed]);
   state.notes = state.notes.filter(n=>n.id!==currentId);
   invalidateSyncCache();
   saveState();
@@ -2421,6 +2424,18 @@ async function ghDeleteFile(c, filePath, sha, message){
 function invalidateSyncCache(){ settings.ghTrees = {}; saveSettings(); }
 function rememberTree(key, treeSha){ settings.ghTrees = settings.ghTrees||{}; settings.ghTrees[key] = treeSha; saveSettings(); }
 
+// Deleting a note that's in a repo leaves a marker behind, so the next Push
+// removes the file and a Pull in the meantime doesn't bring the note back.
+function rememberDeleted(notes){
+  for(const n of notes){
+    if(!(n.ghPath && n.ghSha && n.ghRepoKey)) continue;
+    state.deleted = (state.deleted||[]).filter(d=>!(d.key===n.ghRepoKey && d.path===n.ghPath));
+    state.deleted.push({ key:n.ghRepoKey, path:n.ghPath, sha:n.ghSha, title:n.title });
+  }
+}
+function pendingDelete(key, path){ return (state.deleted||[]).find(d=>d.key===key && d.path===path); }
+function forgetDeleted(markers){ if(markers.length) state.deleted = (state.deleted||[]).filter(d=>!markers.includes(d)); }
+
 // -> { files:[{path,name,sha}], treeSha, unchanged }. One small request for
 // the branch head; the (larger) recursive tree is only downloaded when its
 // sha differs from knownTreeSha.
@@ -2654,7 +2669,7 @@ async function runPushAll(){
       }
       return listing;
     };
-    const neverSyncedHere = !state.notes.some(n=>n.ghRepoKey===key);
+    const neverSyncedHere = !state.notes.some(n=>n.ghRepoKey===key) && !(state.deleted||[]).some(d=>d.key===key);
     if(neverSyncedHere){
       const remoteFiles = (await getRemote()).files;
       if(remoteFiles.length){
@@ -2710,7 +2725,9 @@ async function runPushAll(){
         else { const f = await ghGetFile(c, path); same = !!f && b64DecodeUtf8(f.content)===n.content; }
         if(same){ markSynced(n, path, remoteSha, n.content, key); unchanged++; tick(); continue; }
       }
-      if(existing && !n.ghSha){
+      // Replacing a file whose note was just deleted here needs no question.
+      const dead = pendingDelete(key, path);
+      if(existing && !n.ghSha && !(dead && dead.sha===remoteSha)){
         if(!confirm(`The repo already has its own "${path}", with different content. Overwrite it with your local note "${n.title}"?`)){ skipped++; tick(); continue; }
       }
       if(existing && n.ghSha && n.ghSha !== existing.sha){
@@ -2726,14 +2743,29 @@ async function runPushAll(){
       changes.push({ n, path, content:n.content });
       tick();
     }
-    // Phase 2: ONE commit for every changed file.
+    // Notes deleted here: remove their files in the same commit.
+    const deletions=[], settled=[];   // markers this commit carries out / markers with nothing left to do
+    for(const d of (state.deleted||[]).filter(d=>d.key===key)){
+      if(cancelled) break;
+      const remoteSha = (await getRemote()).map.get(d.path);
+      // Already gone, or the path belongs to a note again.
+      if(!remoteSha || claimed.has(d.path) || state.notes.some(n=>n.ghRepoKey===key && n.ghPath===d.path)){ settled.push(d); continue; }
+      if(remoteSha!==d.sha && !confirm(`You deleted "${d.title}", but "${d.path}" changed on GitHub since then. Delete it anyway?\n\n(Cancel keeps the file. Pull brings the note back.)`)){
+        settled.push(d); invalidateSyncCache(); continue;
+      }
+      deletions.push(d);
+      if(!removals.includes(d.path)) removals.push(d.path);
+    }
+    // Phase 2: ONE commit for every changed or deleted file.
     let pushed = 0;
-    if(!cancelled && changes.length){
-      setGhStatus(`Uploading ${changes.length} changed note(s)…`, false);
+    let deleted = 0;
+    if(!cancelled && (changes.length || deletions.length)){
+      setGhStatus(changes.length ? `Uploading ${changes.length} changed note(s)…` : `Deleting ${deletions.length} note(s)…`, false);
       setGhProgress(0, changes.length);
-      const msg = changes.length===1
-        ? "Update "+changes[0].n.title
-        : `Update ${changes.length} notes via Lite MD\n\n`+changes.map(f=>"- "+f.path).join("\n");
+      const msg = !deletions.length && changes.length===1 ? "Update "+changes[0].n.title
+        : !changes.length && deletions.length===1 ? "Delete "+deletions[0].title
+        : `Update ${changes.length+deletions.length} notes via Lite MD\n\n`+
+          changes.map(f=>"- "+f.path).concat(deletions.map(d=>"- deleted "+d.path)).join("\n");
       const sha = await ghCommitBatch(c, changes, removals, msg, ()=>ghCancelRequested,
         done=>{ setGhProgress(done, changes.length); setGhStatus(`Uploading… ${done}/${changes.length}`, false); },
         listing && listing.treeSha);
@@ -2744,13 +2776,16 @@ async function runPushAll(){
         if((settings.ghTrees||{})[key]===sha.baseTree) rememberTree(key, sha.tree);
         for(const f of changes) markSynced(f.n, f.path, f.sha, f.content, key);
         pushed = changes.length;
+        deleted = deletions.length;
+        settled.push(...deletions);
       }
     }
+    if(!cancelled) forgetDeleted(settled);
     saveState();
     clearGhProgress();
     setGhStatus(cancelled
       ? "Cancelled. Nothing was pushed."
-      : "✓ Pushed "+pushed+" note(s)"+(pushed?" in 1 commit":"")+"."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : "")+(unnamed? " "+unnamed+" unnamed note(s) not pushed." : ""), false);
+      : "✓ Pushed "+pushed+" note(s)"+(deleted?", deleted "+deleted:"")+(pushed||deleted?" in 1 commit":"")+"."+(unchanged? " "+unchanged+" unchanged." : "")+(skipped? " ("+skipped+" skipped.)" : "")+(unnamed? " "+unnamed+" unnamed note(s) not pushed." : ""), false);
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
@@ -2773,7 +2808,13 @@ async function runPull(){
     // Folders that exist on GitHub show up locally too, even with no notes in them.
     let newFolders = 0;
     state.folders = state.folders||[];
-    for(const f of (listing.folders||[])) if(!state.folders.includes(f)){ state.folders.push(f); newFolders++; }
+    // (but not one that only holds notes waiting to be deleted by the next Push).
+    const awaitingDelete = f => !!pendingDelete(key, f.path) && pendingDelete(key, f.path).sha===f.sha;
+    const emptied = folder => {
+      const inside = files.filter(f=>f.path.startsWith(joinPath(c.path, folder)+"/"));
+      return inside.length>0 && inside.every(awaitingDelete);
+    };
+    for(const f of (listing.folders||[])) if(!state.folders.includes(f) && !emptied(f)){ state.folders.push(f); newFolders++; }
     if(newFolders){ saveState(); renderSidebar(); }
     if(!files.length){ setGhStatus(newFolders ? `✓ Pulled ${newFolders} folder(s) (no .md files found).` : "Nothing to pull — no .md files found at that path.", false); if(newFolders) rememberTree(key, listing.treeSha); return true; }
 
@@ -2800,6 +2841,13 @@ async function runPull(){
       const f = files[i];
       // Same file, same sha as at the last sync: we already have this exact
       // version, so download nothing (and keep any unpushed local edits).
+      // Deleted here and untouched on GitHub since: leave it for Push to remove.
+      // Edited on GitHub since: it comes back.
+      const dead = pendingDelete(key, f.path);
+      if(dead){
+        if(dead.sha===f.sha){ setGhProgress(i+1, files.length); continue; }
+        forgetDeleted([dead]); saveState();
+      }
       const have = state.notes.find(n=> n.ghPath===f.path && n.ghRepoKey===key && n.ghSha===f.sha);
       if(have){ current++; setGhProgress(i+1, files.length); continue; }
       setGhStatus(`Pulling… ${i+1}/${files.length} (${f.path})`, false);
@@ -3086,6 +3134,7 @@ function aiExecTool(name, args){
       if(!n) return { error:"No note with id "+args.id };
       const proceed = confirm(`The AI assistant wants to delete "${n.title}". Allow this?`);
       if(!proceed) return { error:"User declined the deletion." };
+      rememberDeleted([n]);
       state.notes = state.notes.filter(x=>x.id!==n.id);
       invalidateSyncCache();
       saveState(); renderSidebar();
@@ -3839,9 +3888,9 @@ renderSidebar();
 askPull();
 
 const BUILD_DATE = "2027-01-01";
-const BUILD_TIME = "16:39 UTC";
+const BUILD_TIME = "16:46 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "66df367";
+const BUILD_COMMIT = "043bc77";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
