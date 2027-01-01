@@ -154,6 +154,15 @@ a{color:var(--link)}
 #btnTags.active{background:var(--accent); color:var(--accent-text); border-color:var(--accent)}
 
 #content{flex:1; display:flex; flex-direction:column; min-width:0}
+#tabBar{display:none; flex-shrink:0; overflow-x:auto; background:var(--bg-alt); border-bottom:1px solid var(--border)}
+#tabBar.show{display:flex}
+.tab{display:flex; align-items:center; gap:6px; flex:0 1 180px; min-width:110px; padding:5px 6px 5px 12px; cursor:pointer; font-size:13px; color:var(--text-dim); border-right:1px solid var(--border); border-top:2px solid transparent; user-select:none}
+.tab.active{background:var(--bg); color:var(--text); border-top-color:var(--accent)}
+.tab span{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.tab button{border:none; background:transparent; padding:0 5px; line-height:18px; color:var(--text-dim); border-radius:4px}
+.tab button:hover{background:var(--border); color:var(--text)}
+[data-note-id]{-webkit-touch-callout:none; user-select:none}
+@media (pointer:coarse){ a[data-wikilink]{-webkit-touch-callout:none; user-select:none} }
 #editWrap{flex:1; display:flex; min-height:0}
 #editWrap.preview-only #editorPane{display:none}
 #editWrap.edit-only #previewPane{display:none}
@@ -370,6 +379,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     </div>
   </div>
   <div id="content">
+    <div id="tabBar" role="tablist" aria-label="Open notes"></div>
     <div style="position:relative">
       <input id="titleInput" placeholder="Untitled note">
     </div>
@@ -615,6 +625,7 @@ settings.github = Object.assign({ owner:"", repo:"", branch:"main", path:"notes"
 saveBooks();
 let state = loadState();
 let currentId = null;
+let tabs = [], activeTab = 0;   // note ids open as tabs
 let saveTimer = null;
 
 /* ---------------------------------------------------------------
@@ -1341,7 +1352,9 @@ function buildNoteItemEl(n, showFolderBadge){
   const folder = showFolderBadge ? noteFolder(n) : "";
   const folderHtml = folder ? `<div class="f"><svg class="ico"><use href="#i-folder"/></svg> ${escapeHtml(folder)}</div>` : "";
   div.innerHTML = `<div class="t">${escapeHtml(n.title||"Untitled")}</div>${folderHtml}<div class="s">${escapeHtml(snippet)}</div>`;
-  div.addEventListener("click", ()=> openNote(n.id));
+  div.dataset.noteId = n.id;
+  div.title = "Ctrl/⌘+click or hold 2 seconds to open in a new tab";
+  div.addEventListener("click", e=> goToNote(n.id, wantsNewTab(e)));
   return div;
 }
 
@@ -1384,6 +1397,7 @@ function expandFolder(path){
   settings.collapsedFolders = [...collapsedFolders]; saveSettings();
 }
 function createNoteIn(folder){
+  flushEdits();
   const n = { id:uid(), title:"Untitled", content:"", updated: nowIso() };
   if(folder){ n.folder = folder; expandFolder(folder); }
   state.notes.push(n);
@@ -1425,7 +1439,7 @@ function deleteFolder(path){
   if(doomed.length) invalidateSyncCache();
   if(!state.notes.length) state.notes.push({ id:uid(), title:"Untitled", content:"", updated:nowIso() });
   saveState();
-  if(!getNote(currentId)) currentId = state.notes[0].id;
+  if(!getNote(currentId)) currentId = fallbackNoteId();
   openNote(currentId);
 }
 const ctxMenu = $("#ctxMenu");
@@ -1520,6 +1534,7 @@ function renderSidebar(filter){
 
   noteCount.textContent = filtered.length + " note" + (filtered.length===1?"":"s");
   renderTagBar();
+  renderTabs();
 }
 
 /* Tag picker: a button next to the search box opens a filterable, scrollable
@@ -1700,14 +1715,17 @@ function handleRenderedClick(e){
   const a = e.target.closest("a[data-wikilink]");
   if(!a) return;
   e.preventDefault();
-  const title = a.getAttribute("data-wikilink");
+  openWikiLink(a.getAttribute("data-wikilink"), wantsNewTab(e));
+}
+function openWikiLink(title, newTab){
+  flushEdits();
   let n = noteByTitle(title);
   if(!n){
     n = { id:uid(), title, content:"", updated: nowIso() };
     state.notes.push(n);
     saveState(); renderSidebar(searchBox.value);
   }
-  openNote(n.id);
+  goToNote(n.id, newTab);
 }
 preview.addEventListener("click", handleRenderedClick);
 preview.addEventListener("click", (e)=>{
@@ -1725,6 +1743,7 @@ function openNote(id){
   currentId = id;
   const n = getNote(id);
   if(!n) return;
+  placeInTab(id);
   titleInput.value = n.title;
   folderInput.value = noteFolder(n);
   editor.value = n.content;
@@ -1736,6 +1755,7 @@ function openNote(id){
 function debounceSave(){
   clearTimeout(saveTimer);
   saveTimer = setTimeout(()=>{
+    saveTimer = null;
     const n = getNote(currentId);
     if(!n) return;
     n.title = titleInput.value || "Untitled";
@@ -1938,7 +1958,7 @@ $("#btnDelete").addEventListener("click", ()=>{
   state.notes = state.notes.filter(n=>n.id!==currentId);
   invalidateSyncCache();
   saveState();
-  currentId = state.notes[0].id;
+  currentId = fallbackNoteId();
   openNote(currentId);
 });
 
@@ -3060,7 +3080,7 @@ function aiExecTool(name, args){
       state.notes = state.notes.filter(x=>x.id!==n.id);
       invalidateSyncCache();
       saveState(); renderSidebar();
-      if(currentId===n.id){ currentId = state.notes[0]? state.notes[0].id : null; openNote(currentId); }
+      if(currentId===n.id){ currentId = fallbackNoteId(); openNote(currentId); }
       return { deleted:n.id };
     }
     default:
@@ -3416,7 +3436,7 @@ canvas.addEventListener("click", (e)=>{
   if(dragMoved){ dragMoved = false; return; } // it was a drag, not a click
   const n = nodeAt(e.clientX, e.clientY);
   if(n && n.tag){ closeGraph(); searchBox.value = "#"+n.tag; renderSidebar(searchBox.value); }
-  else if(n){ closeGraph(); openNote(n.id); }
+  else if(n){ closeGraph(); goToNote(n.id, wantsNewTab(e)); }
 });
 canvas.addEventListener("wheel", (e)=>{
   e.preventDefault();
@@ -3496,8 +3516,8 @@ function enterBook(id){
   if(!state.notes.length){ state.notes.push({ id:uid(), title:"Untitled", content:"", updated:nowIso() }); saveState(); }
   settings.github = Object.assign({ owner:"", repo:"", branch:"main", path:"notes", token:"" }, curBook().github);
   saveSettings();
-  currentId = state.notes[0].id;
   seedSnippets();
+  currentId = loadTabs() || state.notes[0].id;
   aiChat = []; renderAiChat();
   searchBox.value = "";
   if(graphOverlay.classList.contains("show")) closeGraph();
@@ -3594,7 +3614,8 @@ function renderQuick(){
     row.innerHTML = `<span></span><span class="n"></span>`;
     row.firstChild.textContent = n.title || "Untitled";
     row.lastChild.textContent = noteFolder(n);
-    row.addEventListener("click", ()=> quickOpen(n.id));
+    row.dataset.noteId = n.id;
+    row.addEventListener("click", e=> quickOpen(n.id, wantsNewTab(e)));
     quickList.appendChild(row);
   });
   highlightQuick(0);
@@ -3606,8 +3627,12 @@ function highlightQuick(i){
   quickList.children[quickHl].scrollIntoView({ block:"nearest" });
 }
 // Saves what's in the editor now, so a pending debounced save isn't lost on switch.
+// Only when one is pending: otherwise the editor may be older than the note
+// (a Pull or import just replaced it) and must not be written back.
 function flushEdits(){
+  if(!saveTimer) return;
   clearTimeout(saveTimer);
+  saveTimer = null;
   const n = getNote(currentId);
   if(n && (n.title!==(titleInput.value||"Untitled") || n.content!==editor.value)){
     n.title = titleInput.value || "Untitled"; n.content = editor.value; n.updated = nowIso();
@@ -3630,10 +3655,9 @@ function closeQuick(){
   quickOverlay.classList.remove("show");
   if(quickReturnFocus && quickReturnFocus.focus) quickReturnFocus.focus();
 }
-function quickOpen(id){
+function quickOpen(id, newTab){
   quickOverlay.classList.remove("show");
-  flushEdits();
-  openNote(id);
+  goToNote(id, newTab);
   editor.focus();   // no-op in preview-only view
 }
 quickInput.addEventListener("input", renderQuick);
@@ -3641,11 +3665,147 @@ quickInput.addEventListener("keydown", (e)=>{
   if(e.isComposing) return;
   if(e.key==="ArrowDown"){ e.preventDefault(); highlightQuick(quickHl+1); }
   else if(e.key==="ArrowUp"){ e.preventDefault(); highlightQuick(quickHl-1); }
-  else if(e.key==="Enter"){ e.preventDefault(); if(quickItems[quickHl]) quickOpen(quickItems[quickHl].id); }
+  else if(e.key==="Enter"){ e.preventDefault(); if(quickItems[quickHl]) quickOpen(quickItems[quickHl].id, wantsNewTab(e)); }
   else if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); closeQuick(); }
   else if(e.key==="Tab"){ e.preventDefault(); highlightQuick(quickHl + (e.shiftKey?-1:1)); }
 });
 quickOverlay.addEventListener("mousedown", (e)=>{ if(e.target===quickOverlay){ e.preventDefault(); closeQuick(); } });
+
+/* ---------------------------------------------------------------
+   Tabs: Ctrl/Cmd+click, middle-click or a 2-second press on a note or
+   wiki link opens it in a new tab. A plain click uses the current tab.
+--------------------------------------------------------------- */
+const tabBar = $("#tabBar");
+const HOLD_MS = 2000, HOLD_SLOP = 8; // px of movement that cancels a press
+const wantsNewTab = e=> !!(e && (e.ctrlKey || e.metaKey));
+
+function goToNote(id, newTab){
+  flushEdits();
+  if(newTab && !tabs.includes(id)) tabs.splice(++activeTab, 0, id);
+  openNote(id);
+}
+// The note on screen always belongs to a tab: its own, or else the active one.
+function placeInTab(id){
+  pruneTabs();
+  const i = tabs.indexOf(id);
+  if(i>=0) activeTab = i;
+  else if(tabs[activeTab]!==undefined) tabs[activeTab] = id;
+  else { tabs.push(id); activeTab = tabs.length-1; }
+}
+// Drops tabs of deleted notes, leaving a neighbour active.
+function pruneTabs(){
+  if(tabs.every(id=>getNote(id))) return;
+  const pos = tabs.slice(0, activeTab).filter(id=>getNote(id)).length;
+  const active = tabs[activeTab];
+  tabs = tabs.filter(id=>getNote(id));
+  activeTab = getNote(active) ? tabs.indexOf(active) : Math.min(pos, tabs.length-1);
+}
+function fallbackNoteId(){
+  pruneTabs();
+  return tabs[activeTab] || (state.notes[0] ? state.notes[0].id : null);
+}
+// Open tabs are remembered per notebook. Returns the active note's id, if any.
+function loadTabs(){
+  const saved = (settings.tabs||{})[books.current] || {};
+  tabs = Array.isArray(saved.ids) ? saved.ids.slice() : [];
+  activeTab = tabs.indexOf(saved.active);
+  pruneTabs();
+  if(activeTab<0) activeTab = 0;
+  return tabs[activeTab] || null;
+}
+function closeTab(id){
+  const i = tabs.indexOf(id);
+  if(i<0 || tabs.length<2) return;
+  flushEdits();
+  tabs.splice(i, 1);
+  if(i<activeTab) activeTab--;
+  else if(i===activeTab){
+    activeTab = Math.min(i, tabs.length-1);
+    openNote(tabs[activeTab]);
+    return;
+  }
+  renderTabs();
+}
+function renderTabs(){
+  pruneTabs();
+  settings.tabs = Object.assign({}, settings.tabs, { [books.current]: { ids:tabs, active:tabs[activeTab] } });
+  saveSettings();
+  tabBar.classList.toggle("show", tabs.length>1);
+  tabBar.innerHTML = "";
+  tabs.forEach((id,i)=>{
+    const title = getNote(id).title || "Untitled";
+    const tab = document.createElement("div");
+    tab.className = "tab" + (i===activeTab ? " active" : "");
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(i===activeTab));
+    tab.title = title;
+    tab.innerHTML = `<span></span><button title="Close tab" aria-label="Close tab">×</button>`;
+    tab.firstChild.textContent = title;
+    tab.addEventListener("click", ()=> goToNote(id, false));
+    tab.addEventListener("mousedown", e=>{ if(e.button===1) e.preventDefault(); });
+    tab.addEventListener("auxclick", e=>{ if(e.button===1){ e.preventDefault(); closeTab(id); } });
+    tab.lastChild.addEventListener("click", e=>{ e.stopPropagation(); closeTab(id); });
+    tabBar.appendChild(tab);
+    if(i===activeTab) tab.scrollIntoView({ block:"nearest", inline:"nearest" });
+  });
+}
+
+// What a new-tab gesture on this event would open, or null.
+function newTabAction(e){
+  const el = e.target.closest ? e.target.closest("[data-note-id], a[data-wikilink]") : null;
+  if(el && el.dataset.noteId){
+    const id = el.dataset.noteId;
+    return quickList.contains(el) ? ()=> quickOpen(id, true) : ()=> goToNote(id, true);
+  }
+  if(el){ const title = el.dataset.wikilink; return ()=> openWikiLink(title, true); }
+  if(e.target===canvas){
+    const n = nodeAt(e.clientX, e.clientY);
+    if(n && !n.tag) return ()=>{
+      if(dragMoved) return;
+      dragNode = null; closeGraph(); goToNote(n.id, true);
+    };
+  }
+  return null;
+}
+
+// Press and hold.
+let holdTimer = null, holdStart = null, held = false, touchPress = false;
+function cancelHold(){ clearTimeout(holdTimer); holdTimer = null; }
+document.addEventListener("pointerdown", e=>{
+  cancelHold(); held = false;
+  touchPress = e.pointerType==="touch";
+  if(e.button!==0 || e.ctrlKey || e.metaKey) return;
+  const action = newTabAction(e);
+  if(!action) return;
+  // a draggable row would start a drag instead of a long press on touch screens
+  const row = e.target.closest(".note-item");
+  if(row) row.draggable = !touchPress;
+  holdStart = { x:e.clientX, y:e.clientY };
+  holdTimer = setTimeout(()=>{ holdTimer = null; held = true; action(); }, HOLD_MS);
+}, true);
+document.addEventListener("pointermove", e=>{
+  if(holdTimer && Math.hypot(e.clientX-holdStart.x, e.clientY-holdStart.y) > HOLD_SLOP) cancelHold();
+}, true);
+document.addEventListener("pointerup", ()=>{
+  cancelHold();
+  if(held) setTimeout(()=>{ held = false; }, 300);
+}, true);
+["pointercancel","dragstart","scroll"].forEach(type=> document.addEventListener(type, cancelHold, true));
+// The release after a long press must not also count as a click.
+document.addEventListener("click", e=>{
+  if(!held || !e.detail) return;
+  held = false;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+// Touch browsers open their own menu on a long press; keep it out of the way.
+document.addEventListener("contextmenu", e=>{ if(touchPress && (holdTimer || held)) e.preventDefault(); }, true);
+
+// Middle-click, as in a browser.
+document.addEventListener("mousedown", e=>{ if(e.button===1 && newTabAction(e)) e.preventDefault(); });
+document.addEventListener("auxclick", e=>{
+  const action = e.button===1 ? newTabAction(e) : null;
+  if(action){ e.preventDefault(); action(); }
+});
 
 /* ---------------------------------------------------------------
    Keyboard shortcuts
@@ -3663,13 +3823,14 @@ document.addEventListener("keydown", (e)=>{
 /* ---------------------------------------------------------------
    Init
 --------------------------------------------------------------- */
+currentId = loadTabs() || currentId;
 openNote(currentId);
 renderSidebar();
 
 const BUILD_DATE = "2027-01-01";
-const BUILD_TIME = "16:22 UTC";
+const BUILD_TIME = "16:31 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "58e0991";
+const BUILD_COMMIT = "1c1a1aa";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
