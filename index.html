@@ -363,7 +363,7 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     <option value="theme-dark">Dark</option>
   </select>
   <button id="btnGitHub"><svg class="ico"><use href="#i-github"/></svg> GitHub</button>
-  <button id="btnQuickSync" title="Quick sync: pull then push everything"><svg class="ico"><use href="#i-refresh"/></svg> Sync</button>
+  <button id="btnPush" title="Push your changes to GitHub"><svg class="ico"><use href="#i-transfer-up"/></svg> Push</button>
   <button id="btnBackup" title="Export / Import JSON backup"><svg class="ico"><use href="#i-save"/></svg></button>
   <button id="btnAI" title="AI notes assistant"><svg class="ico"><use href="#i-chat"/></svg></button>
 </div>
@@ -429,8 +429,8 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
 <!-- GitHub modal -->
 <div class="overlay" id="ghOverlay">
   <div class="modal">
-    <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-github"/></svg> GitHub Sync</h2>
-    <p class="small">Notes are stored in this browser. Connect a repo to back them up as Markdown files and sync across devices.</p>
+    <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-github"/></svg> GitHub</h2>
+    <p class="small">Notes are stored in this browser. Connect a repo to back them up as Markdown files and use them on other devices.</p>
     <label>Personal Access Token</label>
     <input id="ghToken" type="password" placeholder="github_pat_xxxxxxxxxxxx">
     <div class="hint"><a href="https://github.com/settings/personal-access-tokens/new?name=Lite%20MD%20Notes" target="_blank" rel="noopener">Generate a fine-grained token on GitHub →</a> Under "Repository access", pick this repo, then under "Permissions" grant <b>Contents: Read and write</b>. Stored only in your browser's local storage.</div>
@@ -450,12 +450,23 @@ canvas#graphCanvas{position:absolute; inset:0; width:100%; height:100%}
     <div class="row" id="ghCancelRow" style="display:none"><button id="ghCancel"><svg class="ico"><use href="#i-xmark"/></svg> Cancel</button></div>
     <div class="row">
       <button id="ghTest"><svg class="ico"><use href="#i-shield-check"/></svg> Test Connection</button>
-      <button id="ghPull"><svg class="ico"><use href="#i-transfer-down"/></svg> Pull All</button>
-      <button id="ghPushOne"><svg class="ico"><use href="#i-transfer-up"/></svg> Push Current</button>
-      <button id="ghPushAll" class="primary"><svg class="ico"><use href="#i-transfer-up"/></svg> Push All</button>
+      <button id="ghPull"><svg class="ico"><use href="#i-transfer-down"/></svg> Pull</button>
+      <button id="ghPushAll" class="primary"><svg class="ico"><use href="#i-transfer-up"/></svg> Push</button>
     </div>
     <div class="row">
       <button id="ghClose"><svg class="ico"><use href="#i-xmark"/></svg> Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Pull on open: ask before downloading -->
+<div class="overlay" id="pullAskOverlay">
+  <div class="modal" role="dialog" aria-label="Pull from GitHub">
+    <h2><svg class="ico" style="width:20px;height:20px"><use href="#i-transfer-down"/></svg> Pull from GitHub?</h2>
+    <p class="small">Get the latest notes from <b id="pullAskRepo"></b> before you start editing.</p>
+    <div class="row">
+      <button id="pullAskNo">Not now</button>
+      <button id="pullAskYes" class="primary">Pull</button>
     </div>
   </div>
 </div>
@@ -2317,7 +2328,7 @@ function setGhStatus(msg, isErr){
 }
 const ghProgressWrap = $("#ghProgressWrap");
 const ghProgressBar = $("#ghProgressBar");
-// Cancel stops a running Push All / Pull All before its next note; anything
+// Cancel stops a running Push / Pull before its next note; anything
 // already transferred stays transferred (and recorded as synced).
 let ghCancelRequested = false;
 $("#ghCancel").addEventListener("click", ()=>{
@@ -2413,7 +2424,7 @@ function rememberTree(key, treeSha){ settings.ghTrees = settings.ghTrees||{}; se
 // -> { files:[{path,name,sha}], treeSha, unchanged }. One small request for
 // the branch head; the (larger) recursive tree is only downloaded when its
 // sha differs from knownTreeSha.
-let ghListCache = { id:"", treeSha:"", files:null, folders:[] }; // last listing, so Pull→Push (Sync) lists once
+let ghListCache = { id:"", treeSha:"", files:null, folders:[] }; // last listing, reused while the branch tree is unchanged
 async function ghListDirRecursive(c, knownTreeSha){
   const refUrl = `https://api.github.com/repos/${c.owner}/${c.repo}/branches/${encodeURIComponent(c.branch)}`;
   const refRes = await ghRequest(refUrl, { headers: ghHeaders(c.token) });
@@ -2584,9 +2595,10 @@ async function ghApi(c, method, path, body){
   }
   return res.json();
 }
-async function ghCommitBatch(c, files, removals, message, shouldCancel, onProgress){
+async function ghCommitBatch(c, files, removals, message, shouldCancel, onProgress, checkedTree){
   const br = await ghApi(c, "GET", "branches/"+encodeURIComponent(c.branch));
   const headSha = br.commit.sha, baseTree = br.commit.commit.tree.sha;
+  if(checkedTree && baseTree!==checkedTree) throw new Error("The branch changed on GitHub while pushing — nothing was pushed. Try again.");
   const entries = []; let done = 0;
   for(const f of files){
     if(shouldCancel()) return null;
@@ -2623,45 +2635,6 @@ function migrateKeepPaths(c, key){
   }
 }
 
-async function runPushOne(){
-  const c = ghConf();
-  if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
-  const n = getNote(currentId);
-  n.title = titleInput.value || "Untitled";
-  const key = repoKey(c);
-  migrateKeepPaths(c, key);
-  n.content = editor.value;
-  if(isPristineSnippets(n)){ setGhStatus("Edit snippets first: the untouched default is not pushed.", true); return; }
-  if(isUnnamed(n)){ setGhStatus("Name this note first — notes called \"Untitled\" are not pushed.", true); return; }
-  setGhStatus("Checking…", false);
-  try{
-    const path = freePath(c, n, key, noteFilePath(c, n));
-    const existing = await ghGetFile(c, path);
-    if(existing){
-      if(n.ghSha && n.ghSha !== existing.sha){
-        if(!confirm(`"${n.title}" changed on GitHub since your last sync (maybe edited elsewhere).\n\nPushing now will overwrite that remote version with your local copy. Continue?`)){
-          setGhStatus("Push cancelled.", false); return;
-        }
-      } else if(!n.ghSha){
-        if(!confirm(`A file already exists at "${path}" on GitHub.\n\nPushing will overwrite its content with this note. Continue?`)){
-          setGhStatus("Push cancelled.", false); return;
-        }
-      }
-    }
-    const rn = await planRename(c, n, path, key);
-    if(!rn.ok){ setGhStatus("Push cancelled.", false); return; }
-    setGhStatus("Pushing…", false);
-    // Always a Git Data API commit: also handles empty notes (the Contents API rejects empty files)
-    // and a rename (new file added + old removed) in the same single commit.
-    const f = { path, content:n.content };
-    await ghCommitBatch(c, [f], rn.remove? [rn.remove] : [], rn.remove? "Rename "+rn.remove+" -> "+path : "Update "+n.title, ()=>false, ()=>{});
-    markSynced(n, path, f.sha, n.content, key);
-    n.updated = nowIso();
-    saveState();
-    setGhStatus("✓ Pushed \""+n.title+"\" to "+path, false);
-  }catch(e){ setGhStatus(e.message, true); }
-}
-
 async function runPushAll(){
   const c = ghConf();
   if(!c.owner||!c.repo||!c.token){ setGhStatus("Owner, repo and token are required.", true); return; }
@@ -2677,7 +2650,7 @@ async function runPushAll(){
     const getRemote = async()=>{
       if(!listing){
         const l = await ghListDirRecursive(c);
-        listing = { map:new Map(l.files.map(f=>[f.path,f.sha])), files:l.files };
+        listing = { map:new Map(l.files.map(f=>[f.path,f.sha])), files:l.files, treeSha:l.treeSha };
       }
       return listing;
     };
@@ -2690,10 +2663,10 @@ async function runPushAll(){
           `has ${remoteFiles.length} note file(s) there that aren't linked to any note here yet.\n\n`+
           `Pushing will add your ${state.notes.length} local note(s) as new files — it will NOT delete or `+
           `overwrite the existing ones (unless a filename happens to collide).\n\n`+
-          `If you meant to bring those existing notes into this browser first, click Cancel and use "Pull All" instead.\n\n`+
+          `If you meant to bring those existing notes into this browser first, click Cancel and pull from the GitHub window instead.\n\n`+
           `Push anyway?`
         );
-        if(!proceed){ setGhStatus("Push cancelled — try Pull All first.", false); return; }
+        if(!proceed){ setGhStatus("Push cancelled — pull first.", false); return; }
       }
     }
 
@@ -2737,13 +2710,15 @@ async function runPushAll(){
         else { const f = await ghGetFile(c, path); same = !!f && b64DecodeUtf8(f.content)===n.content; }
         if(same){ markSynced(n, path, remoteSha, n.content, key); unchanged++; tick(); continue; }
       }
-      if(existing && !n.ghSha && isSnippetsNote(n)){
-        if(!confirm(`The repo already has its own "${path}". Overwrite it with your local snippets?`)){ skipped++; tick(); continue; }
+      if(existing && !n.ghSha){
+        if(!confirm(`The repo already has its own "${path}", with different content. Overwrite it with your local note "${n.title}"?`)){ skipped++; tick(); continue; }
       }
       if(existing && n.ghSha && n.ghSha !== existing.sha){
-        const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?`);
+        const proceed = confirm(`"${n.title}" changed on GitHub since your last sync. Overwrite the remote version with your local copy?\n\n(Cancel leaves GitHub as it is. Pull to get its version.)`);
         if(!proceed){ skipped++; tick(); continue; }
       }
+      const oldSha = n.ghRepoKey===key && n.ghPath && n.ghPath!==path ? remote.map.get(n.ghPath) : null;
+      if(oldSha && oldSha!==n.ghSha && !confirm(`"${n.ghPath}" changed on GitHub since your last sync. Moving "${n.title}" to "${path}" removes that file, including those changes. Continue?`)){ skipped++; tick(); continue; }
       const rn = await planRename(c, n, path, key, remote.map, isMove);
       if(!rn.ok){ skipped++; tick(); continue; }
       if(rn.remove && !removals.includes(rn.remove)) removals.push(rn.remove);
@@ -2760,7 +2735,8 @@ async function runPushAll(){
         ? "Update "+changes[0].n.title
         : `Update ${changes.length} notes via Lite MD\n\n`+changes.map(f=>"- "+f.path).join("\n");
       const sha = await ghCommitBatch(c, changes, removals, msg, ()=>ghCancelRequested,
-        done=>{ setGhProgress(done, changes.length); setGhStatus(`Uploading… ${done}/${changes.length}`, false); });
+        done=>{ setGhProgress(done, changes.length); setGhStatus(`Uploading… ${done}/${changes.length}`, false); },
+        listing && listing.treeSha);
       if(sha===null) cancelled = true;
       else{
         // Our commit sits directly on the tree we last synced with, so the
@@ -2792,34 +2768,30 @@ async function runPull(){
   setGhStatus("Checking…", false);
   try{
     const listing = await ghListDirRecursive(c, (settings.ghTrees||{})[key]);
-    if(listing.unchanged){ setGhStatus("✓ Already up to date — nothing to download.", false); return false; }
+    if(listing.unchanged){ setGhStatus("✓ Already up to date — nothing to download.", false); return true; }
     const files = listing.files;
     // Folders that exist on GitHub show up locally too, even with no notes in them.
     let newFolders = 0;
     state.folders = state.folders||[];
     for(const f of (listing.folders||[])) if(!state.folders.includes(f)){ state.folders.push(f); newFolders++; }
     if(newFolders){ saveState(); renderSidebar(); }
-    if(!files.length){ setGhStatus(newFolders ? `✓ Pulled ${newFolders} folder(s) (no .md files found).` : "Nothing to pull — no .md files found at that path.", false); if(newFolders) rememberTree(key, listing.treeSha); return; }
+    if(!files.length){ setGhStatus(newFolders ? `✓ Pulled ${newFolders} folder(s) (no .md files found).` : "Nothing to pull — no .md files found at that path.", false); if(newFolders) rememberTree(key, listing.treeSha); return true; }
 
-    // Guard local edits that haven't been pushed yet: if a note's content has
-    // moved on since its last recorded sync, pulling would silently replace
-    // those changes. List them up front and let the user decide.
-    const conflicts = state.notes.filter(n =>
-      (n.ghPath && n.ghRepoKey===key && n.ghSyncedHash &&
-      contentHash(n.content) !== n.ghSyncedHash &&
-      files.some(f=>f.path===n.ghPath && f.sha!==n.ghSha)) ||   // only if GitHub's copy actually differs
-      // snippets edited here but never synced, and the repo brings its own
-      (isSnippetsNote(n) && !n.ghPath && !isPristineSnippets(n) && files.some(f=>isRootSnippetsPath(c, f.path)))
-    );
-    if(conflicts.length){
-      const proceed = confirm(
-        `These notes were edited locally since their last sync:\n- `+conflicts.map(n=>n.title).join("\n- ")+
-        `\n\nPulling will overwrite your local changes with the GitHub version for these notes. Continue?`
-      );
-      if(!proceed){ setGhStatus("Pull cancelled — push your local changes first if you want to keep them.", false); return; }
-    }
+    // Guard local edits that haven't been pushed yet: if a note changed both
+    // here and on GitHub, ask which copy wins. Everything else still pulls.
+    flushEdits();
+    const edited = n => n.ghSyncedHash
+      ? contentHash(n.content) !== n.ghSyncedHash
+      : isSnippetsNote(n) && !isPristineSnippets(n);   // never synced, and the repo may bring its own
+    const conflicts = state.notes.filter(n => edited(n) && files.some(f=>
+      n.ghPath ? f.path===n.ghPath && f.sha!==n.ghSha : isRootSnippetsPath(c, f.path)));
+    const replace = new Set();
+    if(conflicts.length && confirm(
+      `These notes have changes here that were never pushed, and GitHub has a different version:\n- `+conflicts.map(n=>n.title).join("\n- ")+
+      `\n\nOK: replace them with GitHub's version.\nCancel: keep yours. Everything else is still pulled.`
+    )) conflicts.forEach(n=>replace.add(n.id));
 
-    let added=0, updated=0, current=0;
+    let added=0, updated=0, current=0, kept=0;
     setGhProgress(0, files.length);
     startGhOp();
     let cancelled = false;
@@ -2840,10 +2812,15 @@ async function runPull(){
       const title = snippetsFile ? "snippets" : (extractMainTitle(content) || f.name.replace(/\.md$/,"").replace(/-/g," "));
       let existing = state.notes.find(n=> n.ghPath===f.path)
         || (snippetsFile ? state.notes.find(n=> !n.ghPath && isSnippetsNote(n)) : null);
-      if(existing){
+      flushEdits();   // include anything typed while the file was downloading
+      if(existing && edited(existing) && !replace.has(existing.id)){
+        kept++;
+      } else if(existing){
         existing.content = content; existing.title = title; existing.updated = pulledStamp(content);
         markSynced(existing, f.path, data.sha, content, key);
         existing.ghKeepPath = hasForeignName(c, existing, f.path, key);
+        // The open note must show the new text, or the next keystroke would save the old one over it.
+        if(existing.id===currentId){ titleInput.value = title; editor.value = content; folderInput.value = noteFolder(existing); }
         updated++;
       } else {
         const fresh = { id:uid(), title: title||f.name, content, updated: pulledStamp(content) };
@@ -2857,21 +2834,53 @@ async function runPull(){
     }
     renderPreview();
     clearGhProgress();
-    if(!cancelled && !listing.truncated) rememberTree(key, listing.treeSha);
-    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated, ${current} already current (not downloaded)${newFolders?`, ${newFolders} new folder(s)`:""}.`, false);
-    return cancelled;
+    // Kept notes mean we're not fully in step, so the next Pull asks again.
+    if(!cancelled && !listing.truncated && !kept) rememberTree(key, listing.treeSha);
+    setGhStatus(`${cancelled ? "Cancelled. Pulled" : "✓ Pulled"}: ${added} added, ${updated} updated, ${current} already current (not downloaded)${kept?`, ${kept} kept with your changes`:""}${newFolders?`, ${newFolders} new folder(s)`:""}.`, false);
+    return !cancelled;
   }catch(e){ clearGhProgress(); setGhStatus(e.message, true); }
 }
 
-$("#ghPushOne").addEventListener("click", runPushOne);
-$("#ghPushAll").addEventListener("click", runPushAll);
-$("#ghPull").addEventListener("click", runPull);
+// One Pull or Push at a time.
+let ghBusy = false;
+async function ghRun(op){
+  if(ghBusy) return;
+  ghBusy = true;
+  try{ flushEdits(); return await op(); }
+  finally{ ghBusy = false; }
+}
+$("#ghPushAll").addEventListener("click", ()=> ghRun(runPushAll));
+$("#ghPull").addEventListener("click", ()=> ghRun(runPull));
+$("#btnPush").addEventListener("click", ()=>{
+  if(ghBusy){ ghOverlay.classList.add("show"); return; }
+  openGhModal(); ghRun(runPushAll);
+});
 
-$("#btnQuickSync").addEventListener("click", async ()=>{
+// Pull on open: ask once per notebook each time the page is loaded.
+const pullAskOverlay = $("#pullAskOverlay");
+const pullAsked = new Set();
+function askPull(){
+  const g = settings.github;
+  pullAskOverlay.classList.remove("show");
+  if(pullAsked.has(books.current) || !(g.owner && g.repo && g.token)) return;
+  pullAskOverlay.classList.add("show");
+  $("#pullAskRepo").textContent = `${g.owner}/${g.repo}`;
+  $("#pullAskYes").focus();
+}
+function dismissPullAsk(){
+  if(!pullAskOverlay.classList.contains("show")) return;
+  pullAsked.add(books.current);
+  pullAskOverlay.classList.remove("show");
+}
+$("#pullAskNo").addEventListener("click", dismissPullAsk);
+$("#pullAskYes").addEventListener("click", async ()=>{
+  dismissPullAsk();
   openGhModal();
-  setGhStatus("Syncing…", false);
-  if(await runPull()) return; // cancelled: don't go on to push
-  await runPushAll();
+  // Close by itself when all went well; stay open to show an error or kept notes.
+  if(await ghRun(runPull) && !ghStatus.textContent.includes("kept")){
+    ghOverlay.classList.remove("show");
+    toast(ghStatus.textContent);
+  }
 });
 
 /* ---------------------------------------------------------------
@@ -3498,7 +3507,7 @@ function renderBookUi(){
   bookSelect.value = books.current;
   $("#btnBookDelete").disabled = books.books.length<=1;
 }
-function syncRunning(){ return ghProgressWrap.classList.contains("show"); }
+function syncRunning(){ return ghBusy; }
 // Commit whatever is in the editor, then persist the notebook we're leaving.
 function leaveBook(){
   clearTimeout(saveTimer);
@@ -3523,6 +3532,7 @@ function enterBook(id){
   if(graphOverlay.classList.contains("show")) closeGraph();
   openNote(currentId);
   renderBookUi();
+  askPull();
 }
 function switchBook(id){
   if(id===books.current) return;
@@ -3817,7 +3827,7 @@ document.addEventListener("keydown", (e)=>{
     e.preventDefault();
     if(quickOverlay.classList.contains("show")) closeQuick(); else openQuick();
   }
-  if(e.key==="Escape"){ if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); aiOverlay.classList.remove("show"); bookOverlay.classList.remove("show"); }
+  if(e.key==="Escape"){ dismissPullAsk(); if(graphOverlay.classList.contains("show")) closeGraph(); ghOverlay.classList.remove("show"); backupOverlay.classList.remove("show"); aiOverlay.classList.remove("show"); bookOverlay.classList.remove("show"); }
 });
 
 /* ---------------------------------------------------------------
@@ -3826,11 +3836,12 @@ document.addEventListener("keydown", (e)=>{
 currentId = loadTabs() || currentId;
 openNote(currentId);
 renderSidebar();
+askPull();
 
 const BUILD_DATE = "2027-01-01";
-const BUILD_TIME = "16:31 UTC";
+const BUILD_TIME = "16:39 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "1c1a1aa";
+const BUILD_COMMIT = "66df367";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
