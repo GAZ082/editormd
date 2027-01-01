@@ -196,7 +196,7 @@ a{color:var(--link)}
 
 /* autocomplete */
 #linkAuto{
-  position:absolute; background:var(--panel); border:1px solid var(--border); border-radius:6px;
+  position:fixed; background:var(--panel); border:1px solid var(--border); border-radius:6px;
   box-shadow:var(--shadow); max-height:160px; overflow-y:auto; z-index:50; display:none;
 }
 #linkAuto div{padding:5px 10px; cursor:pointer}
@@ -718,7 +718,7 @@ function inlineMd(text){
     return `<a class="wikilink${exists?'':' broken'}" href="#" data-wikilink="${escapeHtml(title)}">${escapeHtml(lbl)}</a>`;
   });
   // tags #TAG_NAME (not a heading marker, which needs a space after the #)
-  text = text.replace(/(^|[\s([])#([A-Za-z][\w-]{0,40})/g, (m,pre,tag)=>{
+  text = text.replace(TAG_TOKEN_RE, (m,pre,tag)=>{
     return pre + `<span class="tag" data-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</span>`;
   });
   // bold / italic / strike
@@ -1200,7 +1200,9 @@ function noteDates(content){
 
 /* Tags are #TAG_NAME tokens: '#' immediately followed by a letter (no space),
    distinct from a heading's '# Title' marker (which requires a space after the #). */
-const TAG_TOKEN_RE = /(^|[\s([])#([A-Za-z][\w-]{0,40})/g;
+const TAG_CHAR = "[\\p{L}\\p{M}\\p{N}_-]";          // letters in any language, so #diseño is one tag
+const TAG_NAME = "\\p{L}" + TAG_CHAR + "{0,40}";
+const TAG_TOKEN_RE = new RegExp("(^|[\\s([])#(" + TAG_NAME + ")", "gu");
 function extractTags(content){
   const fm = parseFrontmatter(content);
   const seen = new Map(); // lowercase -> original-case display form
@@ -1711,6 +1713,7 @@ function openNote(id){
   titleInput.value = n.title;
   folderInput.value = noteFolder(n);
   editor.value = n.content;
+  linkAuto.style.display = "none";
   renderSidebar(searchBox.value);
   renderPreview();
 }
@@ -1730,6 +1733,7 @@ function debounceSave(){
 
 titleInput.addEventListener("input", ()=>{ renderPreview(); debounceSave(); });
 editor.addEventListener("input", (e)=>{
+  if(completingTag){ renderPreview(); debounceSave(); return; }   // don't reopen the list on our own edit
   if(expandSnippet(e)) return;   // the replacement fires its own input event
   renderPreview();
   debounceSave();
@@ -1929,43 +1933,142 @@ $("#btnViewEdit").addEventListener("click", ()=> editWrap.className = "edit-only
 $("#btnViewPreview").addEventListener("click", ()=> editWrap.className = "preview-only");
 
 /* ---------------------------------------------------------------
-   [[ autocomplete
+   [[, @ and tag autocomplete
 --------------------------------------------------------------- */
 const linkAuto = $("#linkAuto");
-let autoMatches = [], autoSel = -1, autoStart = -1, autoSnippet = false;
+let autoMatches = [], autoSel = -1, autoStart = -1, autoPos = -1, autoKind = "link";
+let completingTag = false;
+
+const TAG_IN_LIST_RE = new RegExp("(?:^|,)\\s*[\"']?(#?" + TAG_CHAR + "*)$", "u");   // current item of "tags: [a, b"
+const TAG_HASH_RE = new RegExp("(^|[\\s([])#((?:" + TAG_NAME + ")?)$", "u");
+const TAG_NEXT_RE = new RegExp("^(?:#|" + TAG_CHAR + ")", "u");
+const TAG_ONLY_RE = new RegExp("^" + TAG_NAME + "$", "u");
+
+// Is `pos` inside the note's frontmatter block?
+function inFrontmatter(text, pos){
+  const lines = text.slice(0, pos).replace(/^\uFEFF/, "").split("\n");
+  if(lines.length<2 || !/^---[ \t\r]*$/.test(lines[0])) return false;
+  const inner = lines.slice(1, -1);
+  if(inner.some(l=>/^(---|\.\.\.)[ \t\r]*$/.test(l))) return false;
+  const first = inner.concat(lines[lines.length-1]).find(l=>!/^\s*(?:#.*)?$/.test(l));
+  return !!first && YAML_KEY_RE.test(first.trim());
+}
+// What tag is being typed at `pos`, if any?
+// -> { kind:"list"|"hash", query, start, listed }  (start = where the replacement begins)
+function tagContext(text, pos){
+  const lineStart = text.lastIndexOf("\n", pos-1) + 1;
+  const line = text.slice(lineStart, pos);
+  const rest = text.slice(pos).split("\n")[0];
+  if(TAG_NEXT_RE.test(rest)) return null;            // cursor is in the middle of a word
+  const list = /^tags?:[ \t]*\[([^\]]*)$/i.exec(line);
+  if(list){
+    const item = TAG_IN_LIST_RE.exec(list[1]);
+    if(!item) return null;
+    const others = list[1].slice(0, list[1].length - item[1].length) + "," + rest.split("]")[0].replace(/^[^,]*/, "");
+    const listed = new Set(others.split(",").map(x=>x.trim().replace(/^["'#]+|["']+$/g,"").toLowerCase()));
+    return { kind:"list", query:item[1].replace(/^#/,""), start:pos-item[1].length, listed };
+  }
+  const m = TAG_HASH_RE.exec(line);
+  if(!m) return null;
+  const before = line.slice(0, m.index + m[1].length);
+  if(!m[2] && !before.trim()) return null;           // a lone '#' opening a line is probably a heading
+  if(before.endsWith("](")) return null;             // [text](#anchor)
+  if(inFrontmatter(text, pos) || inCode(text, pos)) return null;
+  return { kind:"hash", query:m[2], start:pos-m[2].length-1, listed:new Set() };
+}
+function tagMatches(ctx, pos){
+  // the half-typed word must not count as a tag of its own
+  const draft = editor.value.slice(0, ctx.start) + editor.value.slice(pos);
+  const map = new Map();
+  state.notes.forEach(n=>{
+    noteTags(n.id===currentId ? Object.assign({}, n, { content:draft }) : n).forEach(tag=>{
+      const key = tag.toLowerCase();
+      if(!map.has(key)) map.set(key, { display:tag, count:0 });
+      map.get(key).count++;
+    });
+  });
+  const q = ctx.query.toLowerCase();
+  const found = [...map.entries()]
+    .filter(([k,t])=> k.startsWith(q) && !ctx.listed.has(k) && (ctx.kind==="list" || TAG_ONLY_RE.test(t.display)))
+    // an exact match goes first, so Enter never swaps a finished tag for a longer one
+    .sort((a,b)=> (b[0]===q) - (a[0]===q) || b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    .slice(0, 8).map(([k,t])=>t.display);
+  // nothing to offer once the typed tag is the only match (unless a '#' still has to be dropped inside [ ])
+  const done = found.length===1 && found[0]===ctx.query && (ctx.kind==="hash" || editor.value[ctx.start]!=="#");
+  return done ? [] : found;
+}
 
 function handleAutocomplete(){
   const pos = editor.selectionStart;
   const text = editor.value.slice(0, pos);
-  let m = text.match(/\[\[([^\]\n]*)$/);
-  autoSnippet = !m;
-  if(autoSnippet) m = text.match(/(?:^|[\s(])@([A-Za-z0-9_-]*)$/);
-  if(!m || (autoSnippet && (isSnippetsNote(getNote(currentId)) || inCode(editor.value, pos)))){ linkAuto.style.display="none"; return; }
-  const q = m[1].toLowerCase();
-  autoStart = pos - m[1].length;
-  autoMatches = autoSnippet
+  let m = text.match(/\[\[([^\]\n]*)$/), tag = null;
+  autoKind = "link";
+  if(!m && (tag = tagContext(editor.value, pos))) autoKind = tag.kind;
+  if(!m && !tag){
+    m = text.match(/(?:^|[\s(])@([A-Za-z0-9_-]*)$/);
+    autoKind = "snippet";
+    if(m && (isSnippetsNote(getNote(currentId)) || inCode(editor.value, pos))) m = null;
+  }
+  if(!m && !tag){ linkAuto.style.display="none"; return; }
+  const q = tag ? "" : m[1].toLowerCase();
+  autoPos = pos;
+  autoStart = tag ? tag.start : pos - m[1].length;
+  autoMatches = tag ? tagMatches(tag, pos)
+    : autoKind==="snippet"
     ? [...getSnippets().values()].filter(x=> x.name.toLowerCase().startsWith(q)).map(x=>x.name).slice(0,8)
     : state.notes.filter(n=> n.title.toLowerCase().includes(q)).map(n=>n.title).slice(0,8);
   if(!autoMatches.length){ linkAuto.style.display="none"; return; }
-  linkAuto.innerHTML = autoMatches.map((t,idx)=>`<div data-idx="${idx}">${escapeHtml(autoSnippet ? "@"+t+"@" : t)}</div>`).join("");
+  const label = t => autoKind==="snippet" ? "@"+t+"@" : autoKind==="hash" ? "#"+t : t;
+  linkAuto.innerHTML = autoMatches.map((t,idx)=>`<div data-idx="${idx}">${escapeHtml(label(t))}</div>`).join("");
   autoSel = 0;
   [...linkAuto.children].forEach((el,idx)=> el.classList.toggle("sel", idx===autoSel));
-  positionAutocomplete();
   linkAuto.style.display="block";
+  positionAutocomplete();
+}
+// Screen coordinates of the caret, measured with an off-screen copy of the textarea.
+function caretCoords(pos){
+  const style = getComputedStyle(editor), mirror = document.createElement("div");
+  ["boxSizing","borderTopWidth","borderRightWidth","borderBottomWidth","borderLeftWidth","borderStyle",
+   "paddingTop","paddingRight","paddingBottom","paddingLeft","fontFamily","fontSize","fontWeight","fontStyle",
+   "letterSpacing","lineHeight","textIndent","textTransform","wordSpacing","tabSize"].forEach(p=> mirror.style[p] = style[p]);
+  const scrollbar = editor.offsetWidth - editor.clientWidth - parseFloat(style.borderLeftWidth||0) - parseFloat(style.borderRightWidth||0);
+  Object.assign(mirror.style, { position:"absolute", visibility:"hidden", top:"0", left:"-9999px",
+    width:(editor.offsetWidth - Math.max(0, scrollbar))+"px", whiteSpace:"pre-wrap", overflowWrap:"break-word" });
+  mirror.textContent = editor.value.slice(0, pos);
+  const mark = document.createElement("span");
+  mark.textContent = "\u200b";
+  mirror.appendChild(mark);
+  document.body.appendChild(mirror);
+  const rect = editor.getBoundingClientRect();
+  const out = { left: rect.left + mark.offsetLeft - editor.scrollLeft,
+                top: rect.top + mark.offsetTop - editor.scrollTop,
+                height: mark.offsetHeight };
+  mirror.remove();
+  return out;
 }
 function positionAutocomplete(){
-  // place under caret roughly: under editor top-left plus offset (cheap approximation)
-  const rect = editor.getBoundingClientRect();
-  linkAuto.style.left = (rect.left + 20) + "px";
-  linkAuto.style.top = (rect.top + 40) + "px";
+  const c = caretCoords(autoPos), w = linkAuto.offsetWidth, h = linkAuto.offsetHeight;
+  let top = c.top + c.height + 2;
+  if(top + h > window.innerHeight - 4 && c.top - h - 2 > 0) top = c.top - h - 2;   // flip above the line
+  linkAuto.style.left = Math.max(4, Math.min(c.left, window.innerWidth - w - 4)) + "px";
+  linkAuto.style.top = top + "px";
 }
 function commitAutocomplete(idx){
   if(idx<0 || idx>=autoMatches.length) return;
   const title = autoMatches[idx];
   const pos = editor.selectionStart;
-  if(autoSnippet){
-    linkAuto.style.display="none";
+  linkAuto.style.display="none";
+  if(pos!==autoPos) return;                // the caret moved since the list was built
+  if(autoKind==="snippet"){
     typeOver(autoStart, pos, title+"@");   // typing the closing @ expands it
+    return;
+  }
+  if(autoKind==="list" || autoKind==="hash"){
+    const insert = autoKind==="hash" ? "#"+title
+      : /[\[\]{},:#"']|^[&*!|>%@`]/.test(title) ? JSON.stringify(title) : title;
+    completingTag = true;
+    typeOver(autoStart, pos, insert);
+    completingTag = false;
     return;
   }
   const before = editor.value.slice(0, autoStart);
@@ -1974,9 +2077,18 @@ function commitAutocomplete(idx){
   editor.value = before + title + closing + after;
   const newPos = (before+title+closing).length;
   editor.setSelectionRange(newPos,newPos);
-  linkAuto.style.display="none";
   renderPreview(); debounceSave();
 }
+// Clicking inside an empty tags: [ ] opens the list; any other click or caret move closes it.
+editor.addEventListener("click", ()=>{
+  linkAuto.style.display = "none";
+  if(editor.selectionStart!==editor.selectionEnd) return;
+  const tag = tagContext(editor.value, editor.selectionStart);
+  if(tag && tag.kind==="list" && !tag.query) handleAutocomplete();
+});
+editor.addEventListener("blur", ()=> linkAuto.style.display="none");
+// typing on the last line scrolls the editor, so the list follows the caret instead of closing
+editor.addEventListener("scroll", ()=>{ if(linkAuto.style.display==="block") positionAutocomplete(); });
 function tabStr(){
   const parsed = parseInt(settings.tabSize,10);
   const n = Math.min(8, Math.max(1, isNaN(parsed) ? 2 : parsed));
@@ -2033,6 +2145,7 @@ editor.addEventListener("keydown", (e)=>{
     if(e.key==="ArrowUp"){ e.preventDefault(); autoSel=(autoSel-1+autoMatches.length)%autoMatches.length; updateAutoSel(); return; }
     if(e.key==="Enter" || e.key==="Tab"){ e.preventDefault(); commitAutocomplete(autoSel); return; }
     if(e.key==="Escape"){ linkAuto.style.display="none"; return; }
+    if(["ArrowLeft","ArrowRight","Home","End","PageUp","PageDown"].includes(e.key)) linkAuto.style.display="none";
   }
   if(e.key==="Tab"){
     e.preventDefault();
@@ -3438,10 +3551,10 @@ document.addEventListener("keydown", (e)=>{
 openNote(currentId);
 renderSidebar();
 
-const BUILD_DATE = "2026-12-28";
-const BUILD_TIME = "20:35 UTC";
+const BUILD_DATE = "2027-01-01";
+const BUILD_TIME = "16:10 UTC";
 // A commit can't contain its own hash, so this is the commit this build was made on top of (its parent).
-const BUILD_COMMIT = "d1f67ad";
+const BUILD_COMMIT = "9c6d90c";
 document.getElementById("buildDate").textContent = "build " + BUILD_DATE + " " + BUILD_TIME + " · " + BUILD_COMMIT;
 document.getElementById("buildDate").title = "Built on top of commit " + BUILD_COMMIT;
 
